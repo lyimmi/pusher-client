@@ -1,0 +1,21 @@
+# Binaries
+*.exe
+*.test
+*.out
+
+# Go workspace
+go.work
+go.work.sum
+
+# Editor
+.idea/
+.vscode/
+*.swp
+
+# Local environment files (keep .env.example committed)
+.env
+.env.local
+.env.*.local
+!.env.example
+coverage.out
+
