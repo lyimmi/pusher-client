@@ -22,7 +22,7 @@ import (
 )
 
 func main() {
-	client := pusher.New("app-key", pusher.Options{ 
+	client := pusher.New("your-app-key", pusher.Options{ 
 		Cluster:       "mt1",
 		Secure:        true,
 		AutoReconnect: true,
@@ -55,10 +55,10 @@ func main() {
 
 - **Public channels** — `client.Subscribe("my-channel")`
 - **Private & presence channels** — provide an `Authorizer` in `Options.Auth`
-- **Encrypted channels** — `client.SubscribeEncrypted("room")`; end-to-end
+- **Encrypted channels** — `client.SubscribeEncrypted("room")` end-to-end
   encrypted (`private-encrypted-`) payloads are decrypted transparently
 - **Presence members** — `Channel.Members()` plus `BindMemberAdded` / `BindMemberRemoved`
-- **Event binding** — `channel.Bind(event, handler)`; use `"*"` to catch every event
+- **Event binding** — `channel.Bind(event, handler)` use `"*"` to catch every event
 - **Global binding** — `client.Bind(event, handler)` across all channels
 - **Client events** — `client.Trigger("private-x", "client-typing", payload)` (see note below)
 - **Lifecycle hooks** — `OnStateChange` and `OnError`
@@ -100,7 +100,7 @@ cp .env.example .env
 ```
 
 ```dotenv
-PUSHER_APP_KEY=your-app-key
+PUSHER_your-app-key=your-app-key
 PUSHER_CLUSTER=mt1
 PUSHER_SECURE=true
 PUSHER_AUTO_RECONNECT=true
@@ -138,25 +138,25 @@ client, err := pusher.NewFromEnv()
 
 ### Recognised environment variables
 
-| Variable                        | Maps to                       | Notes                                   |
-|---------------------------------|-------------------------------|-----------------------------------------|
-| `PUSHER_APP_KEY`                | app key                       | **required**                            |
-| `PUSHER_CLUSTER`                | `Cluster`                     |                                         |
-| `PUSHER_HOST`                   | `Host`                        | overrides cluster                       |
-| `PUSHER_SECURE`                 | `Secure`                      | bool, defaults to `true`                |
-| `PUSHER_PORT`                   | `Port`                        | int                                     |
-| `PUSHER_DIAL_TIMEOUT`           | `DialTimeout`                 | duration (e.g. `5s`)                    |
-| `PUSHER_ACTIVITY_TIMEOUT`       | `ActivityTimeout`             | duration (e.g. `55s`)                   |
-| `PUSHER_PONG_TIMEOUT`           | `PongTimeout`                 | duration                                |
-| `PUSHER_AUTO_RECONNECT`         | `AutoReconnect`               | bool                                    |
-| `PUSHER_MAX_RECONNECT_ATTEMPTS` | `MaxReconnectAttempts`        | int (`0` = unlimited)                   |
-| `PUSHER_RECONNECT_INTERVAL`     | `ReconnectInterval`           | duration                                |
-| `PUSHER_AUTH_ENDPOINT`          | `Auth` (`EndpointAuthorizer`) | sets up HTTP authorizer                 |
-| `PUSHER_SECRET`                 | `Auth` (`SecretAuthorizer`)   | local signing (dev/test); endpoint wins |
-| `PUSHER_ENCRYPTION_MASTER_KEY`  | `EncryptionMasterKey`         | base64 (32 bytes); `base64:` prefix ok  |
-| `PUSHER_CLIENT_NAME`            | `ClientName`                  |                                         |
-| `PUSHER_CLIENT_VERSION`         | `ClientVersion`               |                                         |
-| `PUSHER_DEBUG`                  | `Debug`                       | bool, verbose `slog` debug logging      |
+| Variable                        | Maps to                       | Notes                              |
+|---------------------------------|-------------------------------|------------------------------------|
+| `PUSHER_your-app-key`                | app key                       | **required**                       |
+| `PUSHER_CLUSTER`                | `Cluster`                     |                                    |
+| `PUSHER_HOST`                   | `Host`                        | overrides cluster                  |
+| `PUSHER_SECURE`                 | `Secure`                      | bool, defaults to `true`           |
+| `PUSHER_PORT`                   | `Port`                        | int                                |
+| `PUSHER_DIAL_TIMEOUT`           | `DialTimeout`                 | duration (e.g. `5s`)               |
+| `PUSHER_ACTIVITY_TIMEOUT`       | `ActivityTimeout`             | duration (e.g. `55s`)              |
+| `PUSHER_PONG_TIMEOUT`           | `PongTimeout`                 | duration                           |
+| `PUSHER_AUTO_RECONNECT`         | `AutoReconnect`               | bool                               |
+| `PUSHER_MAX_RECONNECT_ATTEMPTS` | `MaxReconnectAttempts`        | int (`0` = unlimited)              |
+| `PUSHER_RECONNECT_INTERVAL`     | `ReconnectInterval`           | duration                           |
+| `PUSHER_AUTH_ENDPOINT`          | `Auth` (`EndpointAuthorizer`) | sets up HTTP authorizer            |
+| `PUSHER_SECRET`                 | `Auth` (`SecretAuthorizer`)   | local signing (dev/test)           |
+| `PUSHER_ENCRYPTION_MASTER_KEY`  | `EncryptionMasterKey`         | base64 (32 bytes)                  |
+| `PUSHER_CLIENT_NAME`            | `ClientName`                  |                                    |
+| `PUSHER_CLIENT_VERSION`         | `ClientVersion`               |                                    |
+| `PUSHER_DEBUG`                  | `Debug`                       | bool, verbose `slog` debug logging |
 
 
 ## Private / presence channels
@@ -165,7 +165,7 @@ Private and presence channels require an auth signature obtained from your
 application server. Implement `Authorizer` or use the built-in HTTP authorizer:
 
 ```go
-client := pusher.New(&pusher.Options{Key: "APP_KEY", 
+client := pusher.New("your-app-key", pusher.Options{ 
 	Cluster: "mt1",
 	Auth: &pusher.EndpointAuthorizer{
 		Endpoint: "https://your-app.example.com/pusher/auth",
@@ -211,7 +211,7 @@ pc.BindMemberRemoved(func(m pusher.Member) { fmt.Println("left:", m.UserID) })
 ```
 
 `Members` is thread-safe (`Count`, `Get`, `Me`, `Each`, `Slice`). The member's
-`UserInfo` is raw JSON; decode it with `Member.Unmarshal`. "Me" is resolved from
+`UserInfo` is raw JSON, decode it with `Member.Unmarshal`. "Me" is resolved from
 the `user_id` in the `channel_data` your authorizer returns.
 
 ### Faking an authorizer (tests & local dev)
@@ -223,17 +223,17 @@ shortcuts.
 
 ```go
 auth := pusher.AuthorizerFunc(func(socketID, channel string) (string, string, error) {
-	return "APP_KEY:fakesignature", "", nil // private channel
+	return "your-app-key:fakesignature", "", nil // private channel
 })
 
-client := pusher.New(&pusher.Options{Key: "APP_KEY", Auth: auth})
+client := pusher.New("your-app-key", pusher.Options{Auth: auth})
 ```
 
 For a presence channel, return a `channel_data` JSON string too:
 
 ```go
 auth := pusher.AuthorizerFunc(func(socketID, channel string) (string, string, error) {
-	return "APP_KEY:fakesig", `{"user_id":"42","user_info":{"name":"Ada"}}`, nil
+	return "your-app-key:fakesig", `{"user_id":"42","user_info":{"name":"Ada"}}`, nil
 })
 ```
 
@@ -244,22 +244,22 @@ auth := pusher.AuthorizerFunc(func(socketID, channel string) (string, string, er
 real Soketi/Pusher server, no HTTP endpoint required):
 
 ```go
-client := pusher.New(&pusher.Options{Key: "APP_KEY", 
+client := pusher.New("your-app-key", pusher.Options{ 
 	Host: "127.0.0.1", Port: 6001, Secure: false,
 	Auth: &pusher.SecretAuthorizer{
-		Key:    "APP_KEY",
+		Key:    "your-app-key",
 		Secret: "APP_SECRET", // your Soketi/Pusher app secret
 	},
 })
 
 // Presence members: supply user_id / user_info.
 presenceAuth := &pusher.SecretAuthorizer{
-	Key:    "APP_KEY",
+	Key:    "your-app-key",
 	Secret: "APP_SECRET",
 	Presence: func(channel string) (pusher.PresenceMemberData, error) {
 		return pusher.PresenceMemberData{
 			UserID:   "42",
-			UserInfo: map[string]string{"name": "Ada"},
+			UserInfo: map[string]string{"name": "John Doe"},
 		}, nil
 	},
 }
@@ -268,13 +268,10 @@ presenceAuth := &pusher.SecretAuthorizer{
 It computes `HMAC-SHA256(secret, "socketID:channel[:channel_data]")` and returns
 `key:signature` — exactly the Pusher algorithm.
 
-> ⚠️ Never ship a real production **secret** inside a distributed client. Use
-> `SecretAuthorizer` only in tests, local dev, or trusted backend processes.
-
 ## Encrypted channels (end-to-end encryption)
 
 Channels prefixed with `private-encrypted-` carry **end-to-end encrypted**
-payloads. Each channel has a 32-byte shared secret; the client decrypts incoming
+payloads. Each channel has a 32-byte shared secret the client decrypts incoming
 event data with [NaCl `secretbox`](https://pkg.go.dev/golang.org/x/crypto/nacl/secretbox)
 (XSalsa20-Poly1305) before handing it to your handlers — exactly the Pusher
 protocol. The wire payload is `{"nonce":"<base64>","ciphertext":"<base64>"}`.
@@ -290,20 +287,20 @@ ch.Bind("my-event", func(ev pusher.Event) {
 })
 ```
 
-The shared secret can be supplied two ways; the client tries them in order:
+The shared secret can be supplied two ways the client tries them in order:
 
 - **Auth endpoint (`EndpointAuthorizer`)** returns the `shared_secret` (base64)
   field for encrypted channels — the standard Pusher/Laravel flow. Nothing extra
-  is needed; an endpoint-provided secret always takes precedence.
+  is needed an endpoint-provided secret always takes precedence.
 - **Project-wide master key (`Options.EncryptionMasterKey`)** — when no secret
   is supplied by the authorizer, the client derives it locally as
   `SHA256(channelName || masterKey)` (the Pusher server algorithm). Set the app's
   32-byte master key once on `Options` and it applies to every encrypted channel:
 
   ```go
-  client := pusher.New(&pusher.Options{Key: "APP_KEY", 
+  client := pusher.New("your-app-key", pusher.Options{ 
 	Host: "127.0.0.1", Port: 6001, Secure: false,
-	Auth:                &pusher.SecretAuthorizer{Key: "APP_KEY", Secret: "APP_SECRET"},
+	Auth:                &pusher.SecretAuthorizer{Key: "your-app-key", Secret: "APP_SECRET"},
 	EncryptionMasterKey: masterKey, // 32 raw bytes, app-wide
   })
   ```
@@ -313,10 +310,10 @@ The shared secret can be supplied two ways; the client tries them in order:
 
 For anything bespoke (KMS, per-user rotated keys, a custom secret-distribution
 scheme), implement the `EncryptedAuthorizer` interface and return whatever secret
-your backend dictates; the decryption pipeline doesn't care where it came from.
+your backend dictates the decryption pipeline doesn't care where it came from.
 
 If a payload fails to decrypt (e.g. the server rotated the key), the client
-automatically re-authorizes once to fetch a fresh secret and retries; if it
+automatically re-authorizes once to fetch a fresh secret and retries, if it
 still fails the event is dropped and the error is delivered to `OnError`.
 
 > **Note:** per the Pusher protocol, **client events are not supported** on
@@ -330,7 +327,7 @@ The client speaks Pusher protocol v7, so it works with
 your host/port and authenticate against a Laravel `/broadcasting/auth` endpoint.
 
 ```go
-client := pusher.New(&pusher.Options{Key: "app-key", 
+client := pusher.New("your-app-key", pusher.Options{ 
 	Host:          "127.0.0.1", // your Soketi host
 	Port:          6001,         // Soketi default
 	Secure:        false,        // ws:// in local dev, wss:// in prod
@@ -353,7 +350,7 @@ ch.Bind("App\\Events\\MessageSent", func(ev pusher.Event) { /* ... */ })
 Equivalent `.env`:
 
 ```dotenv
-PUSHER_APP_KEY=app-key
+PUSHER_your-app-key=app-key
 PUSHER_HOST=127.0.0.1
 PUSHER_PORT=6001
 PUSHER_SECURE=false
@@ -394,90 +391,6 @@ Notes for Laravel:
 | `Debug`                | `false`              | Verbose `slog` debug logging                  |
 | `Logger`               | `slog.Default()`     | `*slog.Logger` used when `Debug` is true      |
 
-## Connection resilience
-
-The client is built to survive flaky networks:
-
-- **Reconnect policy from close codes** — when the server closes the connection
-  it sends a Pusher close code, surfaced as a `*ServerCloseError`. Codes
-  4000–4099 are **fatal** (bad config, app disabled, unauthorized): the client
-  will **not** auto-reconnect with the same parameters. Codes 4100+ are retried
-  with backoff.
-
-- **Activity-based ping** — after `ActivityTimeout` of inbound silence the client
-  sends a `pusher:ping` (slightly early, to leave room for the pong), so idle
-  connections stay alive. The server-advertised activity timeout is honoured
-  when it is shorter than the configured one.
-- **Dead-connection detection** — every connection carries a read deadline of
-  `ActivityTimeout + PongTimeout`. If no frame (not even a pong) arrives in that
-  window — e.g. a half-open TCP connection after a Wi-Fi drop or NAT timeout —
-  the read fails and reconnection is triggered. Without this, a silent drop could
-  hang indefinitely.
-- **Write deadlines** — a stalled write fails fast (`WriteTimeout`) and forces a
-  reconnect instead of blocking.
-- **Exponential backoff with jitter** — reconnect delays grow from
-  `ReconnectInterval` up to `MaxReconnectInterval`, with full jitter to avoid
-  thundering-herd reconnects against the server.
-- **Automatic re-subscription** — channels you subscribed to are re-subscribed
-  after every successful reconnect.
-- **No goroutine leaks** — each connection's read/write/keepalive goroutines are
-  scoped to that connection and torn down on disconnect.
-
-Enable it with `AutoReconnect: true` and observe transitions via `OnStateChange`.
-
-## Debug logging
-
-Set `Debug: true` to emit verbose, structured logs via [`log/slog`](https://pkg.go.dev/log/slog)
-covering the connection lifecycle: dialing, connection established (with socket
-id), state changes, frames sent/received, ping/pong keepalive, subscriptions and
-authorization, reconnect attempts/backoff, and disconnects. All records are at
-`slog.LevelDebug` and tagged with `component=pusher-client`.
-
-```go
-import "log/slog"
-
-// Optional: provide your own logger; defaults to slog.Default().
-logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-	Level: slog.LevelDebug, // debug records are filtered out otherwise
-}))
-
-client := pusher.New(&pusher.Options{Key: "APP_KEY", 
-	Cluster: "mt1",
-	Debug:   true,
-	Logger:  logger,
-})
-```
-
-Or via `.env`:
-
-```dotenv
-PUSHER_DEBUG=true
-```
-
-> Remember to set your handler level to `slog.LevelDebug`; the default `slog`
-> handler drops debug records. When `Debug` is `false`, logging is a cheap no-op.
-> In the example program, pass `-debug` to turn it on.
-
-## Thread safety
-
-A `*Client` is safe for concurrent use by multiple goroutines. You can freely
-call its methods — `Connect`, `Subscribe`, `Unsubscribe`, `Trigger`, `Bind`,
-`State`, `SocketID`, `Channel`, `OnStateChange`, `OnError`, `Disconnect`,
-`Close` — from different goroutines at the same time. Internally all shared
-state is guarded by a mutex, and queuing a frame can't race with shutdown, so
-concurrent writes (e.g. `Trigger`) and a concurrent `Close` won't panic.
-
-`*Channel` is likewise safe: `Bind`, the returned unbind function, and
-`IsSubscribed` can be called concurrently.
-
-Notes:
-
-- **Event handlers run on the client's internal read goroutine.** Keep them
-  quick and non-blocking; offload heavy work to your own goroutine/channel. Long
-  work in a handler delays processing of subsequent frames (including pings).
-- **Handler callbacks may call back into the client** (e.g. `Subscribe` or
-  `Trigger` from inside a handler) without deadlocking — callbacks are invoked
-  without holding the internal lock.
 
 ## Run the example
 
@@ -487,7 +400,7 @@ cp .env.example .env   # then edit it
 go run ./example -channel my-channel -event my-event
 
 # Or pass values directly (flags override .env)
-go run ./example -key APP_KEY -cluster mt1 -channel my-channel -event my-event
+go run ./example -key your-app-key -cluster mt1 -channel my-channel -event my-event
 
 # Authorize a private channel and trigger a client event end-to-end.
 # This subscribes to "private-<channel>" via the auth endpoint, then sends a
@@ -496,17 +409,6 @@ go run ./example \
   -channel chat -event message \
   -auth https://your-app.test/broadcasting/auth \
   -token "$API_TOKEN"
-```
-
-> The private channel is only attempted when an authorizer is configured (via
-> `-auth`/`-token` or `PUSHER_AUTH_ENDPOINT`); otherwise the example logs that it
-> skipped it and continues with the public channel.
-
-
-## Test
-
-```bash
-go test ./...
 ```
 
 ## License
