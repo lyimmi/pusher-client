@@ -18,11 +18,11 @@ import (
 	"log"
 	"time"
 
-	pusher "github.com/zambolevente/pusher-client"
+	pusher "github.com/lyimmi/pusher-client"
 )
 
 func main() {
-	client := pusher.New(&pusher.Options{Key: "APP_KEY", 
+	client := pusher.New("app-key", pusher.Options{ 
 		Cluster:       "mt1",
 		Secure:        true,
 		AutoReconnect: true,
