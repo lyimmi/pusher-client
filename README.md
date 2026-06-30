@@ -2,6 +2,8 @@ A Go client for the [Pusher Channels](https://pusher.com/channels) protocol (pro
 
 This is a client library (subscriber). For server-side publishing use Pusher's official server SDK.
 
+This project is in the very early stages, so it shouldn't be used in production for now.
+
 ## Install
 
 ```bash
