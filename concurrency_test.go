@@ -25,10 +25,8 @@ func TestConcurrentReadWriteAndClose(t *testing.T) {
 	stop := make(chan struct{})
 
 	// Writers: trigger client events and (un)subscribe.
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -41,14 +39,12 @@ func TestConcurrentReadWriteAndClose(t *testing.T) {
 				}
 				client.Unsubscribe("public-chan")
 			}
-		}()
+		})
 	}
 
 	// Readers: read state and metadata, register callbacks/binds.
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -61,7 +57,7 @@ func TestConcurrentReadWriteAndClose(t *testing.T) {
 				client.OnError(func(error) {})
 				_ = client.Bind("evt", func(Event) {})
 			}
-		}()
+		})
 	}
 
 	// Let the goroutines run, then close while they're still hammering.
@@ -100,10 +96,8 @@ func TestConcurrentReadDuringDisconnectReconnect(t *testing.T) {
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -114,7 +108,7 @@ func TestConcurrentReadDuringDisconnectReconnect(t *testing.T) {
 				_ = client.SocketID()
 				_ = client.Trigger("private-x", "client-x", "y")
 			}
-		}()
+		})
 	}
 
 	// Allow several reconnect cycles to interleave with the concurrent access.

@@ -75,8 +75,8 @@ func (f EncryptedAuthorizerFunc) AuthorizeEncrypted(socketID, channelName string
 // subscription. UserID is required; UserInfo is arbitrary JSON-serialisable
 // metadata about the member.
 type PresenceMemberData struct {
-	UserID   string      `json:"user_id"`
-	UserInfo interface{} `json:"user_info,omitempty"`
+	UserID   string `json:"user_id"`
+	UserInfo any    `json:"user_info,omitempty"`
 }
 
 // SecretAuthorizer signs subscription requests locally using your app key and

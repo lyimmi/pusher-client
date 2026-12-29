@@ -20,7 +20,7 @@ type controllableServer struct {
 	srv      *httptest.Server
 	upgrader websocket.Upgrader
 
-	connections int32 // total accepted connections
+	connections atomic.Int32 // total accepted connections
 
 	// dropAfter, when > 0, closes the connection that many ms after it is
 	// established (simulating an unstable link). Applied to every connection.
@@ -31,7 +31,7 @@ type controllableServer struct {
 	silent bool
 
 	// pings counts pusher:ping frames received from the client.
-	pings int32
+	pings atomic.Int32
 }
 
 func newControllableServer(t *testing.T) *controllableServer {
@@ -47,11 +47,11 @@ func (s *controllableServer) host() string {
 }
 
 func (s *controllableServer) connCount() int {
-	return int(atomic.LoadInt32(&s.connections))
+	return int(s.connections.Load())
 }
 
 func (s *controllableServer) pingCount() int {
-	return int(atomic.LoadInt32(&s.pings))
+	return int(s.pings.Load())
 }
 
 func (s *controllableServer) handle(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +60,7 @@ func (s *controllableServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	atomic.AddInt32(&s.connections, 1)
+	s.connections.Add(1)
 
 	_ = conn.WriteJSON(Event{
 		Event: eventConnectionEstablished,
@@ -91,7 +91,7 @@ func (s *controllableServer) handle(w http.ResponseWriter, r *http.Request) {
 				Data:    mustJSONString(`{}`),
 			})
 		case eventPing:
-			atomic.AddInt32(&s.pings, 1)
+			s.pings.Add(1)
 			if !s.silent {
 				_ = conn.WriteJSON(Event{Event: eventPong})
 			}

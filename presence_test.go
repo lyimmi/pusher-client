@@ -209,9 +209,9 @@ func TestServerCloseErrorFatal(t *testing.T) {
 }
 
 func TestFatalCloseDisablesReconnect(t *testing.T) {
-	var conns int32
+	var conns atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&conns, 1)
+		conns.Add(1)
 		up := websocket.Upgrader{}
 		conn, err := up.Upgrade(w, r, nil)
 		if err != nil {
@@ -254,7 +254,7 @@ func TestFatalCloseDisablesReconnect(t *testing.T) {
 
 	time.Sleep(300 * time.Millisecond)
 
-	if c := atomic.LoadInt32(&conns); c != 1 {
+	if c := conns.Load(); c != 1 {
 		t.Errorf("server saw %d connections; fatal close must not reconnect", c)
 	}
 	mu.Lock()

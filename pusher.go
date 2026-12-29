@@ -482,10 +482,7 @@ func (c *Client) keepAlive(ctx context.Context, conn *websocket.Conn) {
 		pingAfter = defaultActivityTimeout
 	}
 
-	tolerance := pingAfter / 16
-	if tolerance > 5*time.Second {
-		tolerance = 5 * time.Second
-	}
+	tolerance := min(pingAfter/16, 5*time.Second)
 	pingAt := pingAfter - tolerance
 	if pingAt <= 0 {
 		pingAt = pingAfter
@@ -691,7 +688,7 @@ func (c *Client) Channel(name string) *Channel {
 // or presence channels. The feature must also be enabled in your app/server settings.
 //
 // Trigger validates these rules locally and returns ErrInvalidClientEvent / ErrClientEventChannel before hitting the server.
-func (c *Client) Trigger(channelName, event string, data interface{}) error {
+func (c *Client) Trigger(channelName, event string, data any) error {
 	if !strings.HasPrefix(event, clientEventPrefix) {
 		return fmt.Errorf("%w: got %q", ErrInvalidClientEvent, event)
 	}
@@ -780,8 +777,7 @@ func (c *Client) handleDisconnect(cause error) {
 // translateCloseError converts a gorilla websocket close error into a typed ServerCloseError carrying the Pusher
 // protocol close code, leaving other errors untouched.
 func translateCloseError(err error) error {
-	var ce *websocket.CloseError
-	if errors.As(err, &ce) {
+	if ce, ok := errors.AsType[*websocket.CloseError](err); ok {
 		return &ServerCloseError{Code: ce.Code, Reason: ce.Text}
 	}
 	return err
@@ -812,10 +808,7 @@ func (c *Client) reconnect() {
 		attempt++
 
 		// Sleep with full jitter, but stay responsive to cancellation.
-		delay := backoff
-		if delay > c.opts.MaxReconnectInterval {
-			delay = c.opts.MaxReconnectInterval
-		}
+		delay := min(backoff, c.opts.MaxReconnectInterval)
 		if delay > 0 {
 			delay = time.Duration(rand.Int63n(int64(delay)) + int64(delay)/2)
 		}

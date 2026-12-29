@@ -43,7 +43,7 @@ type Event struct {
 
 // Unmarshal decodes the event Data into v. Pusher transmits Data as a JSON-encoded string,
 // so this helper unwraps that string before decoding.
-func (e *Event) Unmarshal(v interface{}) error {
+func (e *Event) Unmarshal(v any) error {
 	data := e.Data
 	if len(data) == 0 {
 		return nil

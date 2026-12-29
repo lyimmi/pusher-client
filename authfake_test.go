@@ -97,7 +97,7 @@ func TestSecretAuthorizerPresenceCustom(t *testing.T) {
 	if member.UserID != "42" {
 		t.Errorf("user_id = %q, want 42", member.UserID)
 	}
-	info, _ := member.UserInfo.(map[string]interface{})
+	info, _ := member.UserInfo.(map[string]any)
 	if info["name"] != "Ada" {
 		t.Errorf("user_info.name = %v, want Ada", info["name"])
 	}

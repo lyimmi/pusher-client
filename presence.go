@@ -17,7 +17,7 @@ type Member struct {
 }
 
 // Unmarshal decodes the member's UserInfo into v.
-func (m Member) Unmarshal(v interface{}) error {
+func (m Member) Unmarshal(v any) error {
 	if len(m.UserInfo) == 0 {
 		return nil
 	}
