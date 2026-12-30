@@ -14,12 +14,14 @@ const (
 	eventSubscriptionError     = "pusher_internal:subscription_error"
 	eventMemberAdded           = "pusher_internal:member_added"
 	eventMemberRemoved         = "pusher_internal:member_removed"
+	eventSubscriptionCount     = "pusher_internal:subscription_count"
 
 	eventPublicSubscriptionError = "pusher:subscription_error"
 
 	eventPublicSubscriptionSucceeded = "pusher:subscription_succeeded"
 	eventPublicMemberAdded           = "pusher:member_added"
 	eventPublicMemberRemoved         = "pusher:member_removed"
+	eventPublicSubscriptionCount     = "pusher:subscription_count"
 )
 
 // publicEventNames maps internal events to the public names applications see.
@@ -27,6 +29,7 @@ var publicEventNames = map[string]string{
 	eventSubscriptionSucceeded: eventPublicSubscriptionSucceeded,
 	eventMemberAdded:           eventPublicMemberAdded,
 	eventMemberRemoved:         eventPublicMemberRemoved,
+	eventSubscriptionCount:     eventPublicSubscriptionCount,
 }
 
 // clientEventPrefix is the reserved prefix for client-originated events.
@@ -52,6 +55,9 @@ type Event struct {
 	// Data carries the event payload. Pusher double-encodes this field as a JSON string.
 	// Use Unmarshal to decode it into a Go value.
 	Data json.RawMessage `json:"data,omitempty"`
+
+	// UserID identifies the sender of a client event on a presence channel.
+	UserID string `json:"user_id,omitempty"`
 }
 
 // Unmarshal decodes the event Data into v. Pusher transmits Data as a JSON-encoded string,

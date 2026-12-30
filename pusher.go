@@ -539,6 +539,8 @@ func (c *Client) routeEvent(ev Event) {
 			publish = ch.handleMemberAdded(ev.Data)
 		case eventMemberRemoved:
 			publish = ch.handleMemberRemoved(ev.Data)
+		case eventSubscriptionCount:
+			publish = ch.handleSubscriptionCount(ev.Data)
 		default:
 			system := strings.HasPrefix(ev.Event, "pusher:") || strings.HasPrefix(ev.Event, "pusher_internal:")
 			if ch.channelType() == EncryptedChannel && !system {

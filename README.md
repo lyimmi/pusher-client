@@ -248,6 +248,12 @@ pc.BindMemberRemoved(func(m pusher.Member[UserInfo]) {
 
 `Members[UserInfo]` is thread-safe (`Count`, `Get`, `Me`, `Each`, `Slice`).
 
+If subscription counting is enabled for the app, channels receive
+`pusher:subscription_count` and `SubscriptionCount()` returns the latest value.
+On presence channels, `Event.UserID` names the sender of a client event. Cache
+channels (`cache-`, `private-cache-`, `private-encrypted-cache-`) receive
+`pusher:cache_miss` when nothing is cached.
+
 Channel and client handlers also receive `pusher:subscription_succeeded`,
 `pusher:member_added` and `pusher:member_removed`, after the member set is
 updated; `"*"` handlers see these names rather than the `pusher_internal:` ones.

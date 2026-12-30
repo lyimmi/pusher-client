@@ -1,6 +1,9 @@
 package pusher
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -41,6 +44,7 @@ type ChannelHandle interface {
 	ChannelName() string
 	Bind(string, EventHandler) func()
 	IsSubscribed() bool
+	SubscriptionCount() (int, bool)
 }
 
 type channelCore interface {
@@ -53,6 +57,7 @@ type channelCore interface {
 	handleSubscriptionSucceeded([]byte)
 	handleMemberAdded([]byte) bool
 	handleMemberRemoved([]byte) bool
+	handleSubscriptionCount([]byte) bool
 	setMyID(string)
 	setSharedSecret([]byte)
 	getSharedSecret() []byte
@@ -74,6 +79,8 @@ type Channel[T any] struct {
 	handlers   map[string][]*eventHandlerBinding
 	subscribed bool
 	pending    string // socket ID of the unacknowledged attempt, if any
+	count      int
+	hasCount   bool
 
 	// Presence-only state.
 	members       *Members[T]
@@ -129,6 +136,35 @@ func (c *Channel[T]) IsSubscribed() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.subscribed
+}
+
+// SubscriptionCount returns the latest number of subscribers reported by the
+// server, and false if none has been reported. Subscription counting must be
+// enabled for the app.
+func (c *Channel[T]) SubscriptionCount() (int, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.count, c.hasCount
+}
+
+// handleSubscriptionCount stores the count. It reports whether the payload was
+// valid.
+func (c *Channel[T]) handleSubscriptionCount(data []byte) bool {
+	var payload struct {
+		Count *int `json:"subscription_count"`
+	}
+	err := json.Unmarshal(unwrapJSONString(data), &payload)
+	if err == nil && payload.Count == nil {
+		err = errors.New("missing subscription_count")
+	}
+	if err != nil {
+		c.client.reportError(fmt.Errorf("pusher: parsing subscription count: %w", err))
+		return false
+	}
+	c.mu.Lock()
+	c.count, c.hasCount = *payload.Count, true
+	c.mu.Unlock()
+	return true
 }
 
 // dispatch delivers an event to the handlers bound to its name and, when
