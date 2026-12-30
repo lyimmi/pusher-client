@@ -102,6 +102,27 @@ protocol docs win.
   `pusher_internal:watchlist_events`
   (`{"events":[{"name":"online","user_ids":["1"]}]}`), passing the user IDs.
 
+## Settled details
+
+- `Channel.SubscriptionCount() (int, bool)`, also on `ChannelHandle`.
+- `Event.UserID` is copied from the server frame only; nothing is inferred.
+- The immediate 4200-4299 retry happens once per disconnect; if it fails,
+  normal backoff applies.
+- `Client.User()` and `Client.Watchlist()` return the same handle every time.
+  - `User`: `ID() string` (empty when signed out), `Data() json.RawMessage`
+    (decoded `user_data`), `Bind(string, EventHandler) func()`,
+    `Unbind(string)`, `UnbindAll()`. Bindings survive reconnects.
+  - `Watchlist`: `Bind(name string, func(WatchlistEvent)) func()`,
+    `Unbind(string)`, `UnbindAll()`;
+    `WatchlistEvent{Name string; UserIDs []string}`.
+- The user auth request carries `socket_id` (plus configured params and
+  headers); the response is `{"auth": "...", "user_data": "<JSON string>"}`,
+  and `user_data` is forwarded verbatim.
+- `SecretAuthorizer.User func() (any, error)` supplies the value that is JSON
+  encoded as `user_data`. It must contain a string `id`.
+- Without `channel_data`, the client sends none: it never adds data the
+  authorizer did not sign.
+
 ## Testing
 
 Unit tests against the existing fake server for every behaviour above, plus
