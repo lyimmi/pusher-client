@@ -50,6 +50,17 @@ var (
 	ErrDecryptFailed = errors.New("pusher: failed to decrypt event payload")
 )
 
+// AuthHTTPError is returned by EndpointAuthorizer when the endpoint answers
+// with a status other than 200.
+type AuthHTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *AuthHTTPError) Error() string {
+	return fmt.Sprintf("pusher: auth endpoint returned %d: %s", e.Status, e.Body)
+}
+
 // PusherError represents an error frame received from Pusher (event "pusher:error").
 type PusherError struct {
 	Code    int

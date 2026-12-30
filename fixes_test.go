@@ -3,6 +3,10 @@ package pusher
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -182,6 +186,52 @@ func TestPublicEvents(t *testing.T) {
 	}
 	if internal != 1 {
 		t.Errorf("internal binding fired %d times", internal)
+	}
+}
+
+func TestAuthFailureEmitsEvent(t *testing.T) {
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	t.Cleanup(auth.Close)
+
+	for _, tc := range []struct {
+		name   string
+		auth   Authorizer
+		status int
+	}{
+		{"http", &EndpointAuthorizer{Endpoint: auth.URL}, 403},
+		{"func", AuthorizerFunc(func(string, string) (string, string, error) {
+			return "", "", errors.New("denied")
+		}), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := connect(t, newScriptServer(t), Options{Auth: tc.auth})
+			events := make(chan Event, 1)
+			c.Bind("pusher:subscription_error", func(ev Event) { events <- ev })
+
+			ch, err := c.Subscribe("private-a")
+			if ch == nil || err == nil {
+				t.Fatalf("ch = %v, err = %v; want both", ch, err)
+			}
+			var httpErr *AuthHTTPError
+			if got := errors.As(err, &httpErr); got != (tc.status != 0) || got && httpErr.Status != tc.status {
+				t.Errorf("err = %#v", err)
+			}
+
+			ev := recv(t, events)
+			var data map[string]any
+			if err := ev.Unmarshal(&data); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{"type": "AuthError", "error": err.Error()}
+			if tc.status != 0 {
+				want["status"] = float64(tc.status)
+			}
+			if ev.Channel != "private-a" || !maps.Equal(data, want) {
+				t.Errorf("event on %q = %v, want %v", ev.Channel, data, want)
+			}
+		})
 	}
 }
 

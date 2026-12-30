@@ -755,9 +755,7 @@ func subscribe[T any](c *Client, channelName string, decode MemberDecoder[T]) (*
 	c.mu.Unlock()
 
 	if connected {
-		if err := c.sendSubscribe(ch); err != nil {
-			return nil, err
-		}
+		return ch, c.sendSubscribe(ch)
 	}
 	return ch, nil
 }
@@ -808,30 +806,9 @@ func (c *Client) writeSubscribe(ch channelCore, socketID string) error {
 	data := map[string]string{"channel": channelName}
 
 	if channelType == PrivateChannel || channelType == PresenceChannel || channelType == EncryptedChannel {
-		if c.opts.Auth == nil {
-			return ErrAuthRequired
-		}
-		c.debug("authorizing channel", slog.String("channel", channelName))
-		auth, channelData, sharedSecret, err := c.authorize(socketID, channelName)
-		if err != nil {
-			c.debug("authorization failed",
-				slog.String("channel", channelName),
-				slog.Any("error", err))
+		if err := c.authorizeSubscribe(ch, socketID, data); err != nil {
+			c.emitSubscriptionError(ch, err)
 			return err
-		}
-		data["auth"] = auth
-		if channelData != "" {
-			data["channel_data"] = channelData
-			// Remember our own user_id so presence "me" can be resolved.
-			if channelType == PresenceChannel {
-				ch.setMyID(userIDFromChannelData(channelData))
-			}
-		}
-		if channelType == EncryptedChannel {
-			if len(sharedSecret) == 0 {
-				return ErrEncryptionKeyMissing
-			}
-			ch.setSharedSecret(sharedSecret)
 		}
 	}
 
@@ -846,6 +823,55 @@ func (c *Client) writeSubscribe(ch channelCore, socketID string) error {
 	}
 	c.debug("subscribing", slog.String("channel", channelName))
 	return c.sendLocked(Event{Event: eventSubscribe, Data: payload})
+}
+
+// authorizeSubscribe adds the authorization fields to a subscribe frame.
+func (c *Client) authorizeSubscribe(ch channelCore, socketID string, data map[string]string) error {
+	if c.opts.Auth == nil {
+		return ErrAuthRequired
+	}
+	channelName := ch.ChannelName()
+	channelType := ch.channelType()
+	c.debug("authorizing channel", slog.String("channel", channelName))
+	auth, channelData, sharedSecret, err := c.authorize(socketID, channelName)
+	if err != nil {
+		c.debug("authorization failed",
+			slog.String("channel", channelName),
+			slog.Any("error", err))
+		return err
+	}
+	data["auth"] = auth
+	if channelData != "" {
+		data["channel_data"] = channelData
+		// Remember our own user_id so presence "me" can be resolved.
+		if channelType == PresenceChannel {
+			ch.setMyID(userIDFromChannelData(channelData))
+		}
+	}
+	if channelType == EncryptedChannel {
+		if len(sharedSecret) == 0 {
+			return ErrEncryptionKeyMissing
+		}
+		ch.setSharedSecret(sharedSecret)
+	}
+	return nil
+}
+
+// emitSubscriptionError delivers the pusher:subscription_error event for a
+// failed authorization.
+func (c *Client) emitSubscriptionError(ch channelCore, cause error) {
+	payload := struct {
+		Type   string `json:"type"`
+		Error  string `json:"error"`
+		Status int    `json:"status,omitempty"`
+	}{Type: "AuthError", Error: cause.Error()}
+	if httpErr, ok := errors.AsType[*AuthHTTPError](cause); ok {
+		payload.Status = httpErr.Status
+	}
+	object, _ := json.Marshal(payload)
+	// Double-encoded, like the data of server events.
+	data, _ := json.Marshal(string(object))
+	c.deliver(ch, Event{Event: eventPublicSubscriptionError, Channel: ch.ChannelName(), Data: data}, true)
 }
 
 func (c *Client) authorize(socketID, channelName string) (auth string, channelData string, sharedSecret []byte, err error) {

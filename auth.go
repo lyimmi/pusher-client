@@ -239,7 +239,7 @@ func (a *EndpointAuthorizer) authorize(socketID, channelName string) (string, st
 
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", "", nil, fmt.Errorf("pusher: auth endpoint returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return "", "", nil, &AuthHTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 	}
 
 	var parsed struct {
