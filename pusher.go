@@ -842,7 +842,16 @@ func (c *Client) SubscribePrivate(name string) (*Channel[struct{}], error) {
 //
 // The decoder converts each member's user_info value to T. An Authorizer must
 // be configured; member data comes from the authorizer's channel_data.
+//
+// If decode is nil, the default decoder unmarshals user_info into T using encoding/json.
 func (c *Client) SubscribePresence[T any](name string, decode MemberDecoder[T]) (*Channel[T], error) {
+	if decode == nil {
+		decode = func(raw json.RawMessage) (T, error) {
+			var value T
+			err := json.Unmarshal(raw, &value)
+			return value, err
+		}
+	}
 	return subscribe(c, "presence-"+name, decode)
 }
 

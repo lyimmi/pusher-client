@@ -15,6 +15,12 @@ type UserInfo struct {
 	Name string `json:"name"`
 }
 
+func decodeUserInfo(raw json.RawMessage) (UserInfo, error) {
+	var info UserInfo
+	err := json.Unmarshal(raw, &info)
+	return info, err
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -38,11 +44,11 @@ func run() error {
 		return err
 	}
 
-	channel, err := client.SubscribePresence("room.1", func(raw json.RawMessage) (UserInfo, error) {
-		var info UserInfo
-		err := json.Unmarshal(raw, &info)
-		return info, err
-	})
+	channel, err := client.SubscribePresence("room.1", decodeUserInfo)
+
+	// OR it could be done with a generic decoder function:
+	// channel, err := client.SubscribePresence[UserInfo]("room.1", nil)
+
 	if err != nil {
 		return err
 	}
