@@ -3,6 +3,7 @@ package pusher
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,8 +22,9 @@ type scriptServer struct {
 	upgrader websocket.Upgrader
 	frames   chan Event
 
-	mu   sync.Mutex
-	conn *websocket.Conn
+	mu    sync.Mutex
+	conn  *websocket.Conn
+	conns int
 }
 
 func newScriptServer(t *testing.T) *scriptServer {
@@ -42,9 +44,11 @@ func (s *scriptServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.conn = conn
+	s.conns++
+	// Socket IDs are "1.1", "2.1", ... per connection.
 	_ = conn.WriteJSON(Event{
 		Event: eventConnectionEstablished,
-		Data:  mustJSONString(`{"socket_id":"1.1","activity_timeout":120}`),
+		Data:  mustJSONString(fmt.Sprintf(`{"socket_id":"%d.1","activity_timeout":120}`, s.conns)),
 	})
 	s.mu.Unlock()
 

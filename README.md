@@ -196,7 +196,8 @@ When authorization fails, `Subscribe` returns the channel together with the
 error, and `pusher:subscription_error` is emitted with
 `{"type":"AuthError","error":"...","status":403}` (`status` only for HTTP
 failures; the error is then a `*pusher.AuthHTTPError`). The channel stays
-registered and is retried on reconnect.
+registered and is retried on reconnect. Bind on the client to catch the first
+failure; channel handlers can only be bound after `Subscribe` returns.
 
 There are also prefix-adding helpers:
 

@@ -235,6 +235,128 @@ func TestAuthFailureEmitsEvent(t *testing.T) {
 	}
 }
 
+func TestStaleAuthorizationDoesNotBlockResubscribe(t *testing.T) {
+	s := newScriptServer(t)
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := connect(t, s, Options{
+		AutoReconnect:     true,
+		ReconnectInterval: 10 * time.Millisecond,
+		Auth: AuthorizerFunc(func(socketID, _ string) (string, string, error) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return "k:" + socketID, `{"user_id":"` + socketID + `"}`, nil
+		}),
+	})
+	acked := make(chan struct{}, 1)
+	c.Bind("pusher:subscription_succeeded", func(Event) { acked <- struct{}{} })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Subscribe("presence-a")
+		done <- err
+	}()
+	recv(t, entered)
+	s.closeWith(t, 1011)
+
+	if auth := frameData(t, s.next(t))["auth"]; auth != "k:2.1" {
+		t.Errorf("auth = %q, want k:2.1", auth)
+	}
+	close(release)
+	if err := recv(t, done); err != nil {
+		t.Fatal(err)
+	}
+	s.idle(t, 100*time.Millisecond)
+
+	s.send(t, "pusher_internal:subscription_succeeded", "presence-a",
+		`{"presence":{"ids":["1.1","2.1"],"hash":{},"count":2}}`)
+	recv(t, acked)
+	ch, _ := c.ChannelAs[struct{}]("presence-a")
+	if me, _ := ch.Members().Me(); me.UserID != "2.1" {
+		t.Errorf("me = %q, want 2.1", me.UserID)
+	}
+}
+
+// A Subscribe that passed the connected check just before a disconnect begins
+// authorizing after the state was reset.
+func TestLateAttemptDoesNotBlockResubscribe(t *testing.T) {
+	s := newScriptServer(t)
+	var calls atomic.Int32
+	release := make(chan struct{})
+	defer close(release)
+	c := connect(t, s, Options{
+		AutoReconnect:     true,
+		ReconnectInterval: 200 * time.Millisecond,
+		Auth: AuthorizerFunc(func(string, string) (string, string, error) {
+			if calls.Add(1) == 1 {
+				<-release
+			}
+			return "k:sig", "", nil
+		}),
+	})
+	s.closeWith(t, 1011)
+	waitFor(t, testTimeout, func() bool { return c.State() != StateConnected })
+	ch, err := c.Subscribe("private-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = c.sendSubscribe(ch) }()
+
+	if ev := s.next(t); ev.Event != eventSubscribe {
+		t.Fatalf("frame = %s, want %s", ev.Event, eventSubscribe)
+	}
+}
+
+func TestRetryFromSubscriptionErrorHandler(t *testing.T) {
+	s := newScriptServer(t)
+	var calls atomic.Int32
+	c := connect(t, s, Options{Auth: AuthorizerFunc(func(string, string) (string, string, error) {
+		if calls.Add(1) == 1 {
+			return "", "", errors.New("denied")
+		}
+		return "k:sig", "", nil
+	})})
+	var retry sync.Once
+	c.Bind("pusher:subscription_error", func(Event) {
+		retry.Do(func() {
+			time.Sleep(100 * time.Millisecond)
+			_, _ = c.Subscribe("private-a")
+		})
+	})
+	// Enough handlers to fill the callback queue while the first one runs.
+	for range callbackQueueCapacity * 2 {
+		c.Bind("pusher:subscription_error", func(Event) {})
+	}
+	_, _ = c.Subscribe("private-a")
+
+	if ev := s.next(t); ev.Event != eventSubscribe {
+		t.Fatalf("frame = %s, want %s", ev.Event, eventSubscribe)
+	}
+}
+
+func TestFailingSubscribeInHandlerWithFullQueue(t *testing.T) {
+	s := newScriptServer(t)
+	c := connect(t, s, Options{Auth: AuthorizerFunc(func(string, string) (string, string, error) {
+		return "", "", errors.New("denied")
+	})})
+	c.Bind("pusher:subscription_error", func(Event) {})
+	done := make(chan struct{})
+	var first sync.Once
+	c.Bind("x", func(Event) {
+		first.Do(func() {
+			waitFor(t, testTimeout, func() bool { return len(c.callbackQueue) == cap(c.callbackQueue) })
+			_, _ = c.Subscribe("private-a")
+			close(done)
+		})
+	})
+	for range callbackQueueCapacity * 2 {
+		s.send(t, "x", "", `{}`)
+	}
+	recv(t, done)
+}
+
 func TestMasterKeyFallback(t *testing.T) {
 	s := newScriptServer(t)
 	key := bytes.Repeat([]byte("m"), 32)

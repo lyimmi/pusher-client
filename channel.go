@@ -47,8 +47,8 @@ type channelCore interface {
 	ChannelHandle
 	channelType() ChannelType
 	setSubscribed(bool)
-	beginSubscribe() bool
-	endSubscribe()
+	beginSubscribe(socketID string) bool
+	endSubscribe(socketID string)
 	dispatch(ev Event, wildcard bool)
 	handleSubscriptionSucceeded([]byte)
 	handleMemberAdded([]byte) bool
@@ -73,7 +73,7 @@ type Channel[T any] struct {
 	mu         sync.RWMutex
 	handlers   map[string][]*eventHandlerBinding
 	subscribed bool
-	pending    bool // subscription sent or being authorized, not yet acknowledged
+	pending    string // socket ID of the unacknowledged attempt, if any
 
 	// Presence-only state.
 	members       *Members[T]
@@ -149,26 +149,30 @@ func (c *Channel[T]) dispatch(ev Event, wildcard bool) {
 func (c *Channel[T]) setSubscribed(v bool) {
 	c.mu.Lock()
 	c.subscribed = v
-	c.pending = false
+	c.pending = ""
 	c.mu.Unlock()
 }
 
-// beginSubscribe marks the channel as pending. It returns false when the
-// channel is already subscribed or pending.
-func (c *Channel[T]) beginSubscribe() bool {
+// beginSubscribe marks the channel as pending on a connection. It returns false
+// when the channel is already subscribed or pending on that connection.
+func (c *Channel[T]) beginSubscribe(socketID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.subscribed || c.pending {
+	if c.subscribed || c.pending == socketID {
 		return false
 	}
-	c.pending = true
+	c.pending = socketID
 	return true
 }
 
-func (c *Channel[T]) endSubscribe() {
+// endSubscribe clears the pending mark of a failed attempt. A newer attempt on
+// another connection keeps its mark.
+func (c *Channel[T]) endSubscribe(socketID string) {
 	c.mu.Lock()
-	c.pending = false
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.pending == socketID {
+		c.pending = ""
+	}
 }
 
 // Members returns the presence members of this channel, or nil if it is not a
