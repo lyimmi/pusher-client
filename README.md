@@ -64,6 +64,7 @@ func main() {
 - **Global binding** — `client.Bind(event, handler)` across all channels
 - **Client events** — `client.Trigger("private-x", "client-typing", payload)` (see note below)
 - **Lifecycle hooks** — `OnStateChange` and `OnError`
+- **Ordered callback dispatch** — callbacks run serially off the WebSocket reader
 - **Keepalive** — activity-based ping with pong-timeout dead-connection detection
 - **Auto-reconnect** — opt-in, exponential backoff with jitter, close-code aware
 - **TLS options** — custom `*tls.Config` or `TLSSkipVerify` for local/self-hosted servers
@@ -82,6 +83,8 @@ func main() {
 The client validates rules 1 and 2 locally and returns `ErrInvalidClientEvent`
 or `ErrClientEventChannel` before contacting the server, so you don't get the
 cryptic `Unsupported event received on socket` error.
+It also returns `ErrSendQueueFull` if the outbound queue cannot accept the
+event immediately.
 
 ```go
 // bad: public channel + no "client-" prefix
@@ -91,6 +94,17 @@ client.Trigger("my-channel", "my-event", payload) // -> ErrClientEventChannel
 client.Subscribe("private-chat")
 client.Trigger("private-chat", "client-typing", map[string]any{"user": "ada"})
 ```
+
+### Callback and shutdown lifecycle
+
+Event, error, and state callbacks run serially on a dedicated worker and in
+dispatch order. The callback queue is bounded; if callbacks fall behind, the
+reader applies backpressure instead of silently dropping events.
+
+Call `Close` from ordinary application code to shut down and wait for workers.
+Callbacks should call `Shutdown` instead; it requests shutdown without waiting
+on the callback currently running. `Done` closes when connection and callback
+workers have stopped.
 
 ## Configuration from `.env`
 
@@ -188,12 +202,24 @@ pc, _ := client.SubscribePresence("room.1") // -> "presence-room.1"
 
 ### Presence channels & members
 
-Presence channels track who is in the channel. After subscribing, read the
-live member set via `Channel.Members()` and observe joins/leaves with
-`BindMemberAdded` / `BindMemberRemoved`:
+Presence channels track who is in the channel. Choose a type for `user_info`
+and provide a decoder when subscribing:
 
 ```go
-pc, _ := client.SubscribePresence("room.1")
+type UserInfo struct {
+	Name string `json:"name"`
+}
+
+func decodeUserInfo(raw json.RawMessage) (UserInfo, error) {
+	var info UserInfo
+	err := json.Unmarshal(raw, &info)
+	return info, err
+}
+
+pc, err := client.SubscribePresence("room.1", decodeUserInfo)
+if err != nil {
+	log.Fatal(err)
+}
 
 pc.Bind("pusher_internal:subscription_succeeded", func(pusher.Event) {
 	members := pc.Members()
@@ -201,20 +227,33 @@ pc.Bind("pusher_internal:subscription_succeeded", func(pusher.Event) {
 	if me, ok := members.Me(); ok {
 		fmt.Println("me:", me.UserID)
 	}
-	members.Each(func(m pusher.Member) {
-		var info struct{ Name string `json:"name"` }
-		_ = m.Unmarshal(&info)
-		fmt.Printf("- %s (%s)\n", m.UserID, info.Name)
+	members.Each(func(m pusher.Member[UserInfo]) {
+		fmt.Printf("- %s (%s)\n", m.UserID, m.UserInfo.Name)
 	})
 })
 
-pc.BindMemberAdded(func(m pusher.Member) { fmt.Println("joined:", m.UserID) })
-pc.BindMemberRemoved(func(m pusher.Member) { fmt.Println("left:", m.UserID) })
+pc.BindMemberAdded(func(m pusher.Member[UserInfo]) {
+	fmt.Println("joined:", m.UserID, m.UserInfo.Name)
+})
+pc.BindMemberRemoved(func(m pusher.Member[UserInfo]) {
+	fmt.Println("left:", m.UserID)
+})
 ```
 
-`Members` is thread-safe (`Count`, `Get`, `Me`, `Each`, `Slice`). The member's
-`UserInfo` is raw JSON, decode it with `Member.Unmarshal`. "Me" is resolved from
-the `user_id` in the `channel_data` your authorizer returns.
+`Members[UserInfo]` is thread-safe (`Count`, `Get`, `Me`, `Each`, `Slice`).
+`ChannelAs[T]` retrieves an existing channel with its expected member type:
+
+```go
+if typed, ok := client.ChannelAs[UserInfo]("presence-room.1"); ok {
+	fmt.Println("members:", typed.Members().Count())
+}
+```
+
+Subscribing to the same channel with a different member type returns an error.
+If decoding `user_info` fails, the error is reported through `client.OnError`
+and the member remains present with zero-value `UserInfo`. Missing `user_info`
+does not invoke the decoder. "Me" is resolved from the `user_id` in the
+`channel_data` your authorizer returns.
 
 ### Faking an authorizer (tests & local dev)
 

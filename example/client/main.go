@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"log"
 	"log/slog"
@@ -128,7 +129,9 @@ func main() {
 			log.Printf("[%s] %s: %s", ev.Channel, ev.Event, ev.String())
 		})
 
-		prch, err := client.SubscribePresence(*channelName)
+		prch, err := client.SubscribePresence(*channelName, func(raw json.RawMessage) (json.RawMessage, error) {
+			return raw, nil
+		})
 		if err != nil {
 			log.Fatalf("subscribe %q: %v", "presence-"+*channelName, err)
 		}
@@ -164,7 +167,7 @@ func main() {
 
 // waitSubscribed blocks until the channel reports subscribed or the timeout
 // elapses.
-func waitSubscribed(ch *pusher.Channel, timeout time.Duration) bool {
+func waitSubscribed(ch pusher.ChannelHandle, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ch.IsSubscribed() {
