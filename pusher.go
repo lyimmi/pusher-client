@@ -12,12 +12,18 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+)
+
+const (
+	sendQueueCapacity     = 32
+	callbackQueueCapacity = 64
 )
 
 // ConnectionState describes the lifecycle state of a Client.
@@ -51,9 +57,9 @@ func (s ConnectionState) String() string {
 // Client is a Pusher Channels client. Create one with New, then call Connect.
 //
 // A Client is safe for concurrent use by multiple goroutines: its methods may
-// be called simultaneously from different goroutines. Event handlers registered
-// via Bind run on the client's internal read goroutine, so they should be quick
-// and may safely call back into the client.
+// be called simultaneously from different goroutines. Event handlers execute
+// serially on a callback worker, in the order events are dispatched. They
+// should use Shutdown rather than Close to request shutdown from a callback.
 type Client struct {
 	key  string
 	opts Options
@@ -62,7 +68,7 @@ type Client struct {
 	conn     *websocket.Conn
 	state    ConnectionState
 	socketID string
-	channels map[string]*Channel
+	channels map[string]channelCore
 
 	// connCancel stops the writeLoop/keepAlive goroutines bound to the current
 	// connection. It is replaced on every (re)connect.
@@ -80,7 +86,7 @@ type Client struct {
 	reconnecting bool
 
 	// global event handlers (bound via Bind on the client itself).
-	globalHandlers map[string][]EventHandler
+	globalHandlers map[string][]*eventHandlerBinding
 
 	// state change & error callbacks.
 	onStateChange func(prev, next ConnectionState)
@@ -93,6 +99,16 @@ type Client struct {
 	cancel  context.CancelFunc
 	closing bool
 	wg      sync.WaitGroup
+
+	done         chan struct{}
+	shutdownOnce sync.Once
+
+	callbackQueue    chan func()
+	callbackStart    sync.Once
+	callbackCtx      context.Context
+	callbackCancel   context.CancelFunc
+	callbackDone     chan struct{}
+	shutdownCallback func()
 
 	// logger is the resolved debug logger (never nil); debug emits only when
 	// opts.Debug is true.
@@ -113,14 +129,75 @@ func New(key string, opts Options) *Client {
 	}
 	logger = logger.With(slog.String("component", "pusher-client"))
 
-	return &Client{
+	callbackCtx, callbackCancel := context.WithCancel(context.Background())
+	c := &Client{
 		key:             key,
 		opts:            opts,
 		state:           StateInitialized,
 		activityTimeout: opts.ActivityTimeout,
-		channels:        make(map[string]*Channel),
-		globalHandlers:  make(map[string][]EventHandler),
+		channels:        make(map[string]channelCore),
+		globalHandlers:  make(map[string][]*eventHandlerBinding),
 		logger:          logger,
+		done:            make(chan struct{}),
+		callbackQueue:   make(chan func(), callbackQueueCapacity),
+		callbackCtx:     callbackCtx,
+		callbackCancel:  callbackCancel,
+		callbackDone:    make(chan struct{}),
+	}
+	return c
+}
+
+func (c *Client) ensureCallbackWorker() {
+	c.callbackStart.Do(func() {
+		go c.callbackLoop()
+	})
+}
+
+func (c *Client) callbackLoop() {
+	defer close(c.callbackDone)
+	for {
+		select {
+		case <-c.callbackCtx.Done():
+			c.runShutdownCallback()
+			return
+		case callback := <-c.callbackQueue:
+			if c.callbackCtx.Err() != nil {
+				c.runShutdownCallback()
+				return
+			}
+			callback()
+		}
+	}
+}
+
+func (c *Client) runShutdownCallback() {
+	c.mu.Lock()
+	callback := c.shutdownCallback
+	c.shutdownCallback = nil
+	c.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+}
+
+func (c *Client) enqueueCallback(callback func()) {
+	c.ensureCallbackWorker()
+	c.mu.RLock()
+	clientCtx := c.ctx
+	c.mu.RUnlock()
+	var clientDone <-chan struct{}
+	if clientCtx != nil {
+		clientDone = clientCtx.Done()
+	}
+	select {
+	case <-c.callbackCtx.Done():
+		return
+	default:
+	}
+	select {
+	case c.callbackQueue <- callback:
+	case <-c.callbackCtx.Done():
+	case <-clientDone:
 	}
 }
 
@@ -133,15 +210,15 @@ func (c *Client) debug(msg string, attrs ...any) {
 	c.logger.Debug(msg, attrs...)
 }
 
-// OnStateChange registers a callback invoked whenever the connection state
-// changes.
+// OnStateChange registers a callback invoked asynchronously whenever the
+// connection state changes.
 func (c *Client) OnStateChange(fn func(prev, next ConnectionState)) {
 	c.mu.Lock()
 	c.onStateChange = fn
 	c.mu.Unlock()
 }
 
-// OnError registers a callback invoked when an asynchronous error occurs.
+// OnError registers a callback invoked asynchronously when an error occurs.
 func (c *Client) OnError(fn func(error)) {
 	c.mu.Lock()
 	c.onError = fn
@@ -155,6 +232,12 @@ func (c *Client) State() ConnectionState {
 	return c.state
 }
 
+// Done returns a channel that closes after Shutdown has stopped all connection
+// and callback workers.
+func (c *Client) Done() <-chan struct{} {
+	return c.done
+}
+
 // SocketID returns the socket ID assigned by Pusher after connecting.
 func (c *Client) SocketID() string {
 	c.mu.RLock()
@@ -165,18 +248,22 @@ func (c *Client) SocketID() string {
 // Bind registers a global handler for an event regardless of channel. Use "*"
 // to receive every event.
 func (c *Client) Bind(event string, handler EventHandler) (unbind func()) {
+	binding := &eventHandlerBinding{handler: handler}
 	c.mu.Lock()
-	c.globalHandlers[event] = append(c.globalHandlers[event], handler)
-	idx := len(c.globalHandlers[event]) - 1
+	if c.state == StateClosed || c.closing {
+		c.mu.Unlock()
+		return func() {}
+	}
+	c.globalHandlers[event] = append(c.globalHandlers[event], binding)
 	c.mu.Unlock()
 
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		h := c.globalHandlers[event]
-		if idx < len(h) {
-			c.globalHandlers[event] = append(h[:idx], h[idx+1:]...)
-		}
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.globalHandlers[event] = removeEventBinding(c.globalHandlers[event], binding)
+		})
 	}
 }
 
@@ -187,28 +274,45 @@ func (c *Client) Connect(ctx context.Context) error {
 		c.mu.Unlock()
 		return ErrAlreadyConnected
 	}
-	if c.state == StateClosed {
+	if c.state == StateClosed || c.closing {
 		c.mu.Unlock()
 		return ErrClosed
 	}
 	c.closing = false
 	c.ctx, c.cancel = context.WithCancel(ctx)
-	c.sendCh = make(chan Event, 32)
+	c.sendCh = make(chan Event, sendQueueCapacity)
 	c.activityTimeout = c.opts.ActivityTimeout
+	prev := c.state
+	c.state = StateConnecting
+	stateHandler := c.onStateChange
+	c.wg.Add(1)
+	clientCtx := c.ctx
 	c.mu.Unlock()
+	defer c.wg.Done()
+	c.ensureCallbackWorker()
+	if stateHandler != nil {
+		c.enqueueCallback(func() { stateHandler(prev, StateConnecting) })
+	}
 
 	c.debug("connect requested",
 		slog.String("host", c.opts.Host),
 		slog.String("cluster", c.opts.Cluster),
 		slog.Bool("secure", c.opts.Secure))
 
-	dialCtx, dialCancel := context.WithTimeout(ctx, c.opts.DialTimeout)
+	dialCtx, dialCancel := context.WithTimeout(clientCtx, c.opts.DialTimeout)
 	defer dialCancel()
 
-	return c.dial(dialCtx)
+	err := c.dial(dialCtx)
+	if err != nil {
+		c.setState(StateDisconnected)
+	}
+	return err
 }
 
 func (c *Client) dial(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.setState(StateConnecting)
 
 	urlStr, err := c.opts.wsURL(c.key)
@@ -225,6 +329,19 @@ func (c *Client) dial(ctx context.Context) error {
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: 45 * time.Second,
 	}
+	var stopWatch func() bool
+	watched := make(chan struct{})
+	dialer.NetDialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		raw, err := (&net.Dialer{}).DialContext(dialCtx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		stopWatch = context.AfterFunc(ctx, func() {
+			_ = raw.Close()
+			close(watched)
+		})
+		return raw, nil
+	}
 	if c.opts.TLSConfig != nil {
 		dialer.TLSClientConfig = c.opts.TLSConfig.Clone()
 	} else if c.opts.TLSSkipVerify {
@@ -232,6 +349,16 @@ func (c *Client) dial(ctx context.Context) error {
 	}
 
 	conn, _, err := dialer.DialContext(ctx, urlStr, nil)
+	if stopWatch != nil && !stopWatch() {
+		<-watched
+	}
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		c.setState(StateDisconnected)
+		return ctx.Err()
+	}
 	if err != nil {
 		c.debug("dial failed", slog.Any("error", err))
 		c.setState(StateDisconnected)
@@ -240,9 +367,13 @@ func (c *Client) dial(ctx context.Context) error {
 
 	// Per-connection context so writeLoop/keepAlive for this socket can be  torn down independently on disconnect
 	// (preventing goroutine leaks across reconnects).
-	connCtx, connCancel := context.WithCancel(c.ctx)
-
 	c.mu.Lock()
+	if c.closing || c.state == StateClosed || c.ctx == nil || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		_ = conn.Close()
+		return ErrClosed
+	}
+	connCtx, connCancel := context.WithCancel(c.ctx)
 	c.conn = conn
 	c.connCancel = connCancel
 	c.lastActivity = time.Now()
@@ -256,19 +387,19 @@ func (c *Client) dial(ctx context.Context) error {
 	c.wg.Add(1)
 	go c.readLoop(conn, established)
 
+	timer := time.NewTimer(c.readTimeout())
+	defer timer.Stop()
 	select {
 	case err := <-established:
 		if err != nil {
-			connCancel()
+			c.abortConnection(conn, connCancel)
 			return err
 		}
 	case <-ctx.Done():
-		connCancel()
-		c.disconnect(false)
+		c.abortConnection(conn, connCancel)
 		return ctx.Err()
-	case <-time.After(c.readTimeout()):
-		connCancel()
-		c.disconnect(false)
+	case <-timer.C:
+		c.abortConnection(conn, connCancel)
 		return ErrNotConnected
 	}
 
@@ -281,6 +412,18 @@ func (c *Client) dial(ctx context.Context) error {
 	c.resubscribeAll()
 
 	return nil
+}
+
+func (c *Client) abortConnection(conn *websocket.Conn, cancel context.CancelFunc) {
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+		c.connCancel = nil
+	}
+	c.mu.Unlock()
+	cancel()
+	_ = conn.Close()
+	c.setState(StateDisconnected)
 }
 
 func (c *Client) effectiveActivityTimeout() time.Duration {
@@ -321,7 +464,7 @@ func (c *Client) readLoop(conn *websocket.Conn, established chan error) {
 		if err != nil {
 			c.debug("read error", slog.Any("error", err))
 			signal(ErrNotConnected)
-			c.handleDisconnect(translateCloseError(err))
+			c.handleDisconnect(conn, translateCloseError(err))
 			return
 		}
 
@@ -394,7 +537,7 @@ func (c *Client) routeEvent(ev Event) {
 			case eventMemberRemoved:
 				ch.handleMemberRemoved(ev.Data)
 			default:
-				if ch.Type == EncryptedChannel {
+				if ch.channelType() == EncryptedChannel {
 					decrypted, ok := c.decryptForChannel(ch, ev)
 					if !ok {
 						return
@@ -407,20 +550,20 @@ func (c *Client) routeEvent(ev Event) {
 	}
 
 	c.mu.RLock()
-	handlers := append([]EventHandler(nil), c.globalHandlers[ev.Event]...)
-	all := append([]EventHandler(nil), c.globalHandlers["*"]...)
+	handlers := append([]*eventHandlerBinding(nil), c.globalHandlers[ev.Event]...)
+	all := append([]*eventHandlerBinding(nil), c.globalHandlers["*"]...)
 	c.mu.RUnlock()
-	for _, h := range handlers {
-		h(ev)
+	for _, binding := range handlers {
+		c.enqueueCallback(func() { binding.handler(ev) })
 	}
-	for _, h := range all {
-		h(ev)
+	for _, binding := range all {
+		c.enqueueCallback(func() { binding.handler(ev) })
 	}
 }
 
 // decryptForChannel decrypts the event payload for the specified channel and returns the decrypted event and success status.
 // The method handles key refresh for encrypted channels in case of decryption failure due to key rotation.
-func (c *Client) decryptForChannel(ch *Channel, ev Event) (Event, bool) {
+func (c *Client) decryptForChannel(ch channelCore, ev Event) (Event, bool) {
 	if secret := ch.getSharedSecret(); len(secret) > 0 {
 		if plain, err := DecryptPayload(secret, ev.Data); err == nil {
 			ev.Data = plain
@@ -430,25 +573,25 @@ func (c *Client) decryptForChannel(ch *Channel, ev Event) (Event, bool) {
 
 	// Refresh the key and retry once (handles server-side key rotation).
 	c.debug("decrypt failed, refreshing shared secret",
-		slog.String("channel", ch.Name))
+		slog.String("channel", ch.ChannelName()))
 	if err := c.refreshSharedSecret(ch); err != nil {
-		c.reportError(fmt.Errorf("pusher: refreshing shared secret for %s: %w", ch.Name, err))
+		c.reportError(fmt.Errorf("pusher: refreshing shared secret for %s: %w", ch.ChannelName(), err))
 		return ev, false
 	}
 	plain, err := DecryptPayload(ch.getSharedSecret(), ev.Data)
 	if err != nil {
-		c.reportError(fmt.Errorf("pusher: decrypting event on %s: %w", ch.Name, err))
+		c.reportError(fmt.Errorf("pusher: decrypting event on %s: %w", ch.ChannelName(), err))
 		return ev, false
 	}
 	ev.Data = plain
 	return ev, true
 }
 
-func (c *Client) refreshSharedSecret(ch *Channel) error {
+func (c *Client) refreshSharedSecret(ch channelCore) error {
 	if c.opts.Auth == nil {
 		return ErrAuthRequired
 	}
-	_, _, secret, err := c.authorize(c.SocketID(), ch.Name)
+	_, _, secret, err := c.authorize(c.SocketID(), ch.ChannelName())
 	if err != nil {
 		return err
 	}
@@ -548,35 +691,42 @@ func (c *Client) sendOn(conn *websocket.Conn, ev Event) {
 	c.writeOn(conn, ev)
 }
 
-func (c *Client) send(ev Event) {
+func (c *Client) send(ev Event) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.sendCh == nil || c.closing {
-		return
+	if c.sendCh == nil || c.closing || c.state != StateConnected {
+		return ErrNotConnected
 	}
 	select {
 	case c.sendCh <- ev:
 		c.debug("frame queued",
 			slog.String("event", ev.Event),
 			slog.String("channel", ev.Channel))
+		return nil
 	default:
-		// drop if the buffer is full to avoid blocking the read loop.
 		c.debug("frame dropped (send buffer full)",
 			slog.String("event", ev.Event),
 			slog.String("channel", ev.Channel))
+		return ErrSendQueueFull
 	}
 }
 
-// Subscribe subscribes to a channel and returns its handle. For private and presence channels an Authorizer must be configured.
-func (c *Client) Subscribe(channelName string) (*Channel, error) {
+func subscribe[T any](c *Client, channelName string, decode MemberDecoder[T]) (*Channel[T], error) {
 	c.mu.Lock()
 	if c.state == StateClosed {
 		c.mu.Unlock()
 		return nil, ErrClosed
 	}
-	ch, ok := c.channels[channelName]
-	if !ok {
-		ch = newChannel(channelName, c)
+	var ch *Channel[T]
+	if existing, ok := c.channels[channelName]; ok {
+		typed, ok := existing.(*Channel[T])
+		if !ok {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("pusher: channel %q already subscribed with a different member type", channelName)
+		}
+		ch = typed
+	} else {
+		ch = newChannel(channelName, c, decode)
 		c.channels[channelName] = ch
 	}
 	connected := c.state == StateConnected
@@ -590,41 +740,47 @@ func (c *Client) Subscribe(channelName string) (*Channel, error) {
 	return ch, nil
 }
 
+// Subscribe subscribes to a channel and returns its handle. For private and presence channels an Authorizer must be configured.
+func (c *Client) Subscribe(channelName string) (*Channel[struct{}], error) {
+	return subscribe(c, channelName, decodeNoMemberInfo)
+}
+
 // SubscribePrivate subscribes to a private channel, adding the "private-" prefix.
 //
 // An Authorizer must be configured.
-func (c *Client) SubscribePrivate(name string) (*Channel, error) {
+func (c *Client) SubscribePrivate(name string) (*Channel[struct{}], error) {
 	return c.Subscribe("private-" + name)
 }
 
-// SubscribePresence subscribes to a presence channel, adding the "presence-"
+// SubscribePresence subscribes to a presence channel, adding the "presence-" prefix.
 //
-// An Authorizer must be configured; member data comes from the authorizer's channel_data.
-//
-// Read members via Channel.Members and observe joins/leaves via Channel.BindMemberAdded / BindMemberRemoved.
-func (c *Client) SubscribePresence(name string) (*Channel, error) {
-	return c.Subscribe("presence-" + name)
+// The decoder converts each member's user_info value to T. An Authorizer must
+// be configured; member data comes from the authorizer's channel_data.
+func (c *Client) SubscribePresence[T any](name string, decode MemberDecoder[T]) (*Channel[T], error) {
+	return subscribe(c, "presence-"+name, decode)
 }
 
 // SubscribeEncrypted subscribes to an end-to-end encrypted channel, adding the "private-encrypted-" prefix.
 //
 // The configured Authorizer must implement EncryptedAuthorizer so the client can get the per-channel shared secret.
-func (c *Client) SubscribeEncrypted(name string) (*Channel, error) {
+func (c *Client) SubscribeEncrypted(name string) (*Channel[struct{}], error) {
 	return c.Subscribe("private-encrypted-" + name)
 }
 
-func (c *Client) sendSubscribe(ch *Channel) error {
-	data := map[string]string{"channel": ch.Name}
+func (c *Client) sendSubscribe(ch channelCore) error {
+	channelName := ch.ChannelName()
+	channelType := ch.channelType()
+	data := map[string]string{"channel": channelName}
 
-	if ch.Type == PrivateChannel || ch.Type == PresenceChannel || ch.Type == EncryptedChannel {
+	if channelType == PrivateChannel || channelType == PresenceChannel || channelType == EncryptedChannel {
 		if c.opts.Auth == nil {
 			return ErrAuthRequired
 		}
-		c.debug("authorizing channel", slog.String("channel", ch.Name))
-		auth, channelData, sharedSecret, err := c.authorize(c.SocketID(), ch.Name)
+		c.debug("authorizing channel", slog.String("channel", channelName))
+		auth, channelData, sharedSecret, err := c.authorize(c.SocketID(), channelName)
 		if err != nil {
 			c.debug("authorization failed",
-				slog.String("channel", ch.Name),
+				slog.String("channel", channelName),
 				slog.Any("error", err))
 			return err
 		}
@@ -632,11 +788,11 @@ func (c *Client) sendSubscribe(ch *Channel) error {
 		if channelData != "" {
 			data["channel_data"] = channelData
 			// Remember our own user_id so presence "me" can be resolved.
-			if ch.Type == PresenceChannel {
+			if channelType == PresenceChannel {
 				ch.setMyID(userIDFromChannelData(channelData))
 			}
 		}
-		if ch.Type == EncryptedChannel {
+		if channelType == EncryptedChannel {
 			if len(sharedSecret) == 0 {
 				return ErrEncryptionKeyMissing
 			}
@@ -644,10 +800,9 @@ func (c *Client) sendSubscribe(ch *Channel) error {
 		}
 	}
 
-	c.debug("subscribing", slog.String("channel", ch.Name))
+	c.debug("subscribing", slog.String("channel", channelName))
 	payload, _ := json.Marshal(data)
-	c.send(Event{Event: eventSubscribe, Data: payload})
-	return nil
+	return c.send(Event{Event: eventSubscribe, Data: payload})
 }
 
 func (c *Client) authorize(socketID, channelName string) (auth string, channelData string, sharedSecret []byte, err error) {
@@ -670,16 +825,31 @@ func (c *Client) Unsubscribe(channelName string) {
 	}
 	ch.setSubscribed(false)
 	if connected {
-		payload, _ := json.Marshal(map[string]string{"channel": channelName})
-		c.send(Event{Event: eventUnsubscribe, Data: payload})
+		payload, err := json.Marshal(map[string]string{"channel": channelName})
+		if err != nil {
+			c.reportError(err)
+			return
+		}
+		if err := c.send(Event{Event: eventUnsubscribe, Data: payload}); err != nil {
+			c.reportError(err)
+		}
 	}
 }
 
 // Channel returns the existing channel handle for name or nil.
-func (c *Client) Channel(name string) *Channel {
+func (c *Client) Channel(name string) ChannelHandle {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.channels[name]
+}
+
+// ChannelAs returns the existing channel as a typed handle. It returns false
+// when the channel does not exist or has a different member type.
+func (c *Client) ChannelAs[T any](name string) (*Channel[T], bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ch, ok := c.channels[name].(*Channel[T])
+	return ch, ok
 }
 
 // Trigger sends a client event on a private or presence channel.
@@ -688,6 +858,7 @@ func (c *Client) Channel(name string) *Channel {
 // or presence channels. The feature must also be enabled in your app/server settings.
 //
 // Trigger validates these rules locally and returns ErrInvalidClientEvent / ErrClientEventChannel before hitting the server.
+// It returns ErrSendQueueFull if the outbound queue cannot accept the event immediately.
 func (c *Client) Trigger(channelName, event string, data any) error {
 	if !strings.HasPrefix(event, clientEventPrefix) {
 		return fmt.Errorf("%w: got %q", ErrInvalidClientEvent, event)
@@ -712,13 +883,12 @@ func (c *Client) Trigger(channelName, event string, data any) error {
 	c.debug("triggering client event",
 		slog.String("channel", channelName),
 		slog.String("event", event))
-	c.send(Event{Event: event, Channel: channelName, Data: payload})
-	return nil
+	return c.send(Event{Event: event, Channel: channelName, Data: payload})
 }
 
 func (c *Client) resubscribeAll() {
 	c.mu.RLock()
-	chans := make([]*Channel, 0, len(c.channels))
+	chans := make([]channelCore, 0, len(c.channels))
 	for _, ch := range c.channels {
 		chans = append(chans, ch)
 	}
@@ -731,7 +901,7 @@ func (c *Client) resubscribeAll() {
 	}
 }
 
-func (c *Client) handleDisconnect(cause error) {
+func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
 	fatal := false
 	var sce *ServerCloseError
 	if errors.As(cause, &sce) && sce.Fatal() {
@@ -739,14 +909,20 @@ func (c *Client) handleDisconnect(cause error) {
 	}
 
 	c.mu.Lock()
+	if c.conn != conn {
+		c.mu.Unlock()
+		return
+	}
 	closing := c.closing
 	cancel := c.connCancel
 	c.connCancel = nil
-	conn := c.conn
+	conn = c.conn
 	c.conn = nil
 	alreadyReconnecting := c.reconnecting
-	if !closing && c.opts.AutoReconnect && !fatal {
+	startReconnect := !closing && c.opts.AutoReconnect && !fatal && !alreadyReconnecting
+	if startReconnect {
 		c.reconnecting = true
+		c.wg.Add(1)
 	}
 	c.mu.Unlock()
 
@@ -762,7 +938,7 @@ func (c *Client) handleDisconnect(cause error) {
 		c.reportError(cause)
 	}
 
-	if closing || !c.opts.AutoReconnect || alreadyReconnecting || fatal {
+	if !startReconnect {
 		if fatal {
 			c.debug("not reconnecting: fatal close code",
 				slog.Int("code", sce.Code))
@@ -771,7 +947,10 @@ func (c *Client) handleDisconnect(cause error) {
 	}
 
 	c.debug("scheduling reconnect")
-	go c.reconnect()
+	go func() {
+		defer c.wg.Done()
+		c.reconnect()
+	}()
 }
 
 // translateCloseError converts a gorilla websocket close error into a typed ServerCloseError carrying the Pusher
@@ -817,6 +996,9 @@ func (c *Client) reconnect() {
 			return
 		case <-time.After(delay):
 		}
+		if ctx.Err() != nil {
+			return
+		}
 
 		c.debug("reconnect attempt",
 			slog.Int("attempt", attempt),
@@ -835,16 +1017,72 @@ func (c *Client) reconnect() {
 }
 
 // Disconnect closes the connection but keeps channel subscriptions so the client can be reconnected.
+//
+// Disconnect waits for connection workers to stop but leaves callback handlers
+// available for a later Connect. Use Shutdown for permanent callback shutdown.
 func (c *Client) Disconnect() error {
 	return c.disconnect(false)
 }
 
 // Close terminates the connection to the server and releases associated resources.
 func (c *Client) Close() error {
-	return c.disconnect(true)
+	c.Shutdown()
+	<-c.done
+	return nil
+}
+
+// Shutdown requests permanent shutdown without waiting for callbacks or
+// connection workers. It is safe to call from an event, error, or state callback.
+// Done closes after the connection and callback workers have stopped.
+func (c *Client) Shutdown() {
+	c.shutdownOnce.Do(func() {
+		c.mu.Lock()
+		prev := c.state
+		c.state = StateClosed
+		c.closing = true
+		conn := c.conn
+		c.conn = nil
+		connCancel := c.connCancel
+		c.connCancel = nil
+		cancel := c.cancel
+		stateHandler := c.onStateChange
+		if stateHandler != nil && prev != StateClosed {
+			c.shutdownCallback = func() { stateHandler(prev, StateClosed) }
+		}
+		c.mu.Unlock()
+
+		if cancel != nil {
+			cancel()
+		}
+		if connCancel != nil {
+			connCancel()
+		}
+		c.ensureCallbackWorker()
+		c.callbackCancel()
+		if conn != nil {
+			_ = conn.Close()
+		}
+
+		go func() {
+			c.wg.Wait()
+			<-c.callbackDone
+			c.mu.Lock()
+			if c.sendCh != nil {
+				close(c.sendCh)
+				c.sendCh = nil
+			}
+			c.mu.Unlock()
+			close(c.done)
+		}()
+	})
 }
 
 func (c *Client) disconnect(permanent bool) error {
+	if permanent {
+		c.Shutdown()
+		<-c.done
+		return nil
+	}
 	c.mu.Lock()
 	if c.state == StateClosed {
 		c.mu.Unlock()
@@ -881,14 +1119,10 @@ func (c *Client) disconnect(permanent bool) error {
 	}
 	c.mu.Unlock()
 
-	if permanent {
-		c.setState(StateClosed)
-	} else {
-		c.setState(StateDisconnected)
-		c.mu.Lock()
-		c.closing = false
-		c.mu.Unlock()
-	}
+	c.setState(StateDisconnected)
+	c.mu.Lock()
+	c.closing = false
+	c.mu.Unlock()
 	return nil
 }
 
@@ -899,6 +1133,10 @@ func (c *Client) setState(next ConnectionState) {
 		c.mu.Unlock()
 		return
 	}
+	if prev == StateClosed {
+		c.mu.Unlock()
+		return
+	}
 	c.state = next
 	fn := c.onStateChange
 	c.mu.Unlock()
@@ -906,7 +1144,7 @@ func (c *Client) setState(next ConnectionState) {
 		slog.String("from", prev.String()),
 		slog.String("to", next.String()))
 	if fn != nil {
-		fn(prev, next)
+		c.enqueueCallback(func() { fn(prev, next) })
 	}
 }
 
@@ -919,6 +1157,6 @@ func (c *Client) reportError(err error) {
 	fn := c.onError
 	c.mu.RUnlock()
 	if fn != nil {
-		fn(err)
+		c.enqueueCallback(func() { fn(err) })
 	}
 }

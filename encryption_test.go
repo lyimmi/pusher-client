@@ -184,7 +184,7 @@ func TestDecryptForChannelRefreshesSharedSecret(t *testing.T) {
 	})
 	client.socketID = "123.456"
 
-	ch := newChannel("private-encrypted-room", client)
+	ch := newChannel("private-encrypted-room", client, decodeNoMemberInfo)
 	ch.setSharedSecret(oldSecret[:])
 	ev := Event{
 		Event:   "my-event",

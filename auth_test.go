@@ -126,6 +126,8 @@ type soketiLikeServer struct {
 
 	gotChannelData chan string
 	gotAuth        chan string
+	gotEvent       chan string
+	gotChannel     chan string
 }
 
 func newSoketiLikeServer(t *testing.T) *soketiLikeServer {
@@ -133,6 +135,8 @@ func newSoketiLikeServer(t *testing.T) *soketiLikeServer {
 	s := &soketiLikeServer{
 		gotChannelData: make(chan string, 1),
 		gotAuth:        make(chan string, 1),
+		gotEvent:       make(chan string, 1),
+		gotChannel:     make(chan string, 1),
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
@@ -173,6 +177,14 @@ func (s *soketiLikeServer) handle(w http.ResponseWriter, r *http.Request) {
 		_ = ev.Unmarshal(&d)
 		select {
 		case s.gotAuth <- d.Auth:
+		default:
+		}
+		select {
+		case s.gotEvent <- ev.Event:
+		default:
+		}
+		select {
+		case s.gotChannel <- d.Channel:
 		default:
 		}
 		select {
@@ -218,9 +230,27 @@ func TestPresenceSubscribeForwardsChannelData(t *testing.T) {
 	}
 	defer client.Close()
 
-	ch, err := client.Subscribe("presence-room.1")
+	ch, err := client.SubscribePresence("room.1", decodePresenceUserInfo)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
+	}
+
+	select {
+	case event := <-server.gotEvent:
+		if event != eventSubscribe {
+			t.Errorf("subscribe event = %q, want %q", event, eventSubscribe)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never received subscribe event")
+	}
+
+	select {
+	case channel := <-server.gotChannel:
+		if channel != "presence-room.1" {
+			t.Errorf("subscribed channel = %q, want presence-room.1", channel)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never received subscribed channel")
 	}
 
 	select {

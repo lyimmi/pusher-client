@@ -36,9 +36,29 @@ func channelTypeFor(name string) ChannelType {
 	}
 }
 
+// ChannelHandle exposes operations shared by channels with different member types.
+type ChannelHandle interface {
+	ChannelName() string
+	Bind(string, EventHandler) func()
+	IsSubscribed() bool
+}
+
+type channelCore interface {
+	ChannelHandle
+	channelType() ChannelType
+	setSubscribed(bool)
+	dispatch(Event)
+	handleSubscriptionSucceeded([]byte)
+	handleMemberAdded([]byte)
+	handleMemberRemoved([]byte)
+	setMyID(string)
+	setSharedSecret([]byte)
+	getSharedSecret() []byte
+}
+
 // Channel represents a subscription to a single Pusher channel. Use Bind to
 // register handlers for events published on the channel.
-type Channel struct {
+type Channel[T any] struct {
 
 	// Name is the unique identifier of the channel, typically used to subscribe and manage events.
 	Name string
@@ -49,75 +69,81 @@ type Channel struct {
 	client *Client
 
 	mu         sync.RWMutex
-	handlers   map[string][]EventHandler
+	handlers   map[string][]*eventHandlerBinding
 	subscribed bool
 
 	// Presence-only state.
-	members       *Members
+	members       *Members[T]
 	myID          string
-	memberAdded   []MemberHandler
-	memberRemoved []MemberHandler
+	memberAdded   []*memberHandlerBinding[T]
+	memberRemoved []*memberHandlerBinding[T]
+	decode        MemberDecoder[T]
 
 	// Encrypted-only state: the per-channel shared secret used to decrypt
 	// event payloads on a "private-encrypted-" channel.
 	sharedSecret []byte
 }
 
-func newChannel(name string, client *Client) *Channel {
-	ch := &Channel{
+func newChannel[T any](name string, client *Client, decode MemberDecoder[T]) *Channel[T] {
+	ch := &Channel[T]{
 		Name:     name,
 		Type:     channelTypeFor(name),
 		client:   client,
-		handlers: make(map[string][]EventHandler),
+		handlers: make(map[string][]*eventHandlerBinding),
+		decode:   decode,
 	}
 	if ch.Type == PresenceChannel {
-		ch.members = newMembers()
+		ch.members = newMembers[T]()
 	}
 	return ch
 }
 
+func (c *Channel[T]) ChannelName() string { return c.Name }
+func (c *Channel[T]) channelType() ChannelType {
+	return c.Type
+}
+
 // Bind registers a handler for a named event on this channel. The returned
 // function unbinds the handler when called.
-func (c *Channel) Bind(event string, handler EventHandler) (unbind func()) {
+func (c *Channel[T]) Bind(event string, handler EventHandler) (unbind func()) {
+	binding := &eventHandlerBinding{handler: handler}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.handlers[event] = append(c.handlers[event], binding)
+	c.mu.Unlock()
 
-	c.handlers[event] = append(c.handlers[event], handler)
-	idx := len(c.handlers[event]) - 1
-
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		handlers := c.handlers[event]
-		if idx < len(handlers) {
-			c.handlers[event] = append(handlers[:idx], handlers[idx+1:]...)
-		}
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.handlers[event] = removeEventBinding(c.handlers[event], binding)
+		})
 	}
 }
 
 // IsSubscribed reports whether the subscription has been acknowledged by Pusher.
-func (c *Channel) IsSubscribed() bool {
+func (c *Channel[T]) IsSubscribed() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.subscribed
 }
 
 // dispatch delivers an event to all handlers bound to its name.
-func (c *Channel) dispatch(ev Event) {
+func (c *Channel[T]) dispatch(ev Event) {
 	c.mu.RLock()
-	handlers := append([]EventHandler(nil), c.handlers[ev.Event]...)
-	all := append([]EventHandler(nil), c.handlers["*"]...)
+	handlers := append([]*eventHandlerBinding(nil), c.handlers[ev.Event]...)
+	all := append([]*eventHandlerBinding(nil), c.handlers["*"]...)
 	c.mu.RUnlock()
 
-	for _, h := range handlers {
-		h(ev)
+	for _, binding := range handlers {
+		c.client.enqueueCallback(func() { binding.handler(ev) })
 	}
-	for _, h := range all {
-		h(ev)
+	for _, binding := range all {
+		c.client.enqueueCallback(func() { binding.handler(ev) })
 	}
 }
 
-func (c *Channel) setSubscribed(v bool) {
+func (c *Channel[T]) setSubscribed(v bool) {
 	c.mu.Lock()
 	c.subscribed = v
 	c.mu.Unlock()
@@ -128,27 +154,28 @@ func (c *Channel) setSubscribed(v bool) {
 //
 // The returned *Members is live and thread-safe; read it any
 // time after the subscription has succeeded.
-func (c *Channel) Members() *Members {
+func (c *Channel[T]) Members() *Members[T] {
 	return c.members
 }
 
 // BindMemberAdded registers a handler invoked when a member joins a presence
 // channel. The returned function unbinds the handler. It is a no-op on
 // non-presence channels.
-func (c *Channel) BindMemberAdded(handler MemberHandler) (unbind func()) {
+func (c *Channel[T]) BindMemberAdded(handler MemberHandler[T]) (unbind func()) {
 	if c.Type != PresenceChannel {
 		return func() {}
 	}
+	binding := &memberHandlerBinding[T]{handler: handler}
 	c.mu.Lock()
-	c.memberAdded = append(c.memberAdded, handler)
-	idx := len(c.memberAdded) - 1
+	c.memberAdded = append(c.memberAdded, binding)
 	c.mu.Unlock()
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if idx < len(c.memberAdded) {
-			c.memberAdded = append(c.memberAdded[:idx], c.memberAdded[idx+1:]...)
-		}
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.memberAdded = removeMemberBinding(c.memberAdded, binding)
+		})
 	}
 }
 
@@ -156,38 +183,69 @@ func (c *Channel) BindMemberAdded(handler MemberHandler) (unbind func()) {
 // channel. The returned function unbinds the handler.
 //
 // It is a no-op on non-presence channels.
-func (c *Channel) BindMemberRemoved(handler MemberHandler) (unbind func()) {
+func (c *Channel[T]) BindMemberRemoved(handler MemberHandler[T]) (unbind func()) {
 	if c.Type != PresenceChannel {
 		return func() {}
 	}
+	binding := &memberHandlerBinding[T]{handler: handler}
 	c.mu.Lock()
-	c.memberRemoved = append(c.memberRemoved, handler)
-	idx := len(c.memberRemoved) - 1
+	c.memberRemoved = append(c.memberRemoved, binding)
 	c.mu.Unlock()
+	var once sync.Once
 	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if idx < len(c.memberRemoved) {
-			c.memberRemoved = append(c.memberRemoved[:idx], c.memberRemoved[idx+1:]...)
-		}
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.memberRemoved = removeMemberBinding(c.memberRemoved, binding)
+		})
 	}
 }
 
-func (c *Channel) setMyID(id string) {
+type eventHandlerBinding struct {
+	handler EventHandler
+}
+
+type memberHandlerBinding[T any] struct {
+	handler MemberHandler[T]
+}
+
+func removeEventBinding(bindings []*eventHandlerBinding, target *eventHandlerBinding) []*eventHandlerBinding {
+	for i, binding := range bindings {
+		if binding == target {
+			copy(bindings[i:], bindings[i+1:])
+			bindings[len(bindings)-1] = nil
+			return bindings[:len(bindings)-1]
+		}
+	}
+	return bindings
+}
+
+func removeMemberBinding[T any](bindings []*memberHandlerBinding[T], target *memberHandlerBinding[T]) []*memberHandlerBinding[T] {
+	for i, binding := range bindings {
+		if binding == target {
+			copy(bindings[i:], bindings[i+1:])
+			bindings[len(bindings)-1] = nil
+			return bindings[:len(bindings)-1]
+		}
+	}
+	return bindings
+}
+
+func (c *Channel[T]) setMyID(id string) {
 	c.mu.Lock()
 	c.myID = id
 	c.mu.Unlock()
 }
 
 // setSharedSecret stores the encryption key for an encrypted channel.
-func (c *Channel) setSharedSecret(secret []byte) {
+func (c *Channel[T]) setSharedSecret(secret []byte) {
 	c.mu.Lock()
 	c.sharedSecret = secret
 	c.mu.Unlock()
 }
 
 // getSharedSecret returns the encryption key for an encrypted channel, or nil.
-func (c *Channel) getSharedSecret() []byte {
+func (c *Channel[T]) getSharedSecret() []byte {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.sharedSecret
@@ -195,44 +253,63 @@ func (c *Channel) getSharedSecret() []byte {
 
 // handleSubscriptionSucceeded populates the presence member set from the
 // subscription_succeeded payload (no-op for non-presence channels).
-func (c *Channel) handleSubscriptionSucceeded(data []byte) {
+func (c *Channel[T]) handleSubscriptionSucceeded(data []byte) {
 	if c.members == nil {
 		return
 	}
 	c.mu.RLock()
 	me := c.myID
 	c.mu.RUnlock()
-	c.members.reset(parsePresenceMembers(data), me)
+	members, err := parsePresenceMembers(data, c.decode)
+	if err != nil && c.client != nil {
+		c.client.reportError(err)
+	}
+	if members == nil {
+		return
+	}
+	c.members.reset(members, me)
 }
 
 // handleMemberAdded updates the member set and fires member-added handlers.
-func (c *Channel) handleMemberAdded(data []byte) {
+func (c *Channel[T]) handleMemberAdded(data []byte) {
 	if c.members == nil {
 		return
 	}
-	member := parseMember(data)
+	member, err := parseMember(data, c.decode)
+	if err != nil && c.client != nil {
+		c.client.reportError(err)
+	}
+	if member.UserID == "" {
+		return
+	}
 	c.members.add(member)
 
 	c.mu.RLock()
-	handlers := append([]MemberHandler(nil), c.memberAdded...)
+	handlers := append([]*memberHandlerBinding[T](nil), c.memberAdded...)
 	c.mu.RUnlock()
-	for _, h := range handlers {
-		h(member)
+	for _, binding := range handlers {
+		c.client.enqueueCallback(func() { binding.handler(member) })
 	}
 }
 
 // handleMemberRemoved updates the member set and fires member-removed handlers.
-func (c *Channel) handleMemberRemoved(data []byte) {
+func (c *Channel[T]) handleMemberRemoved(data []byte) {
 	if c.members == nil {
 		return
 	}
-	member := parseMember(data)
+	member, err := parseMember(data, c.decode)
+	if err != nil && c.client != nil {
+		c.client.reportError(err)
+	}
+	if member.UserID == "" {
+		return
+	}
 	c.members.remove(member.UserID)
 
 	c.mu.RLock()
-	handlers := append([]MemberHandler(nil), c.memberRemoved...)
+	handlers := append([]*memberHandlerBinding[T](nil), c.memberRemoved...)
 	c.mu.RUnlock()
-	for _, h := range handlers {
-		h(member)
+	for _, binding := range handlers {
+		c.client.enqueueCallback(func() { binding.handler(member) })
 	}
 }

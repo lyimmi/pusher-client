@@ -11,6 +11,9 @@ var (
 	// ErrNotConnected is returned when an operation requires an active connection but the client is not connected.
 	ErrNotConnected = errors.New("pusher: not connected")
 
+	// ErrSendQueueFull is returned when the outbound queue cannot accept a frame immediately.
+	ErrSendQueueFull = errors.New("pusher: send queue is full")
+
 	// ErrAlreadyConnected is returned when Connect is called on a client that is already connected.
 	ErrAlreadyConnected = errors.New("pusher: already connected")
 

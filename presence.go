@@ -2,54 +2,53 @@ package pusher
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 )
 
+// MemberDecoder decodes a presence member's user_info value.
+type MemberDecoder[T any] func(json.RawMessage) (T, error)
+
+func decodeNoMemberInfo(json.RawMessage) (struct{}, error) {
+	return struct{}{}, nil
+}
+
 // Member is a single member of a presence channel.
-type Member struct {
+type Member[T any] struct {
 	// UserID is the unique identifier of the member (Pusher's "user_id").
 	UserID string
 
-	// UserInfo is the arbitrary JSON metadata associated with the member (Pusher's "user_info").
-	//
-	//Use Unmarshal to decode it into a Go value.
-	UserInfo json.RawMessage
-}
-
-// Unmarshal decodes the member's UserInfo into v.
-func (m Member) Unmarshal(v any) error {
-	if len(m.UserInfo) == 0 {
-		return nil
-	}
-	return json.Unmarshal(m.UserInfo, v)
+	// UserInfo is the decoded metadata associated with the member.
+	UserInfo T
 }
 
 // MemberHandler is a callback invoked when a presence member joins or leaves.
-type MemberHandler func(Member)
+type MemberHandler[T any] func(Member[T])
 
 // Members is the thread-safe set of members currently present on a presence channel.
 //
 // A snapshot is maintained from the subscription_succeeded payload and kept up to date via member_added / member_removed events.
-type Members struct {
+type Members[T any] struct {
 	mu    sync.RWMutex
-	byID  map[string]Member
+	byID  map[string]Member[T]
 	order []string
 	meID  string
 }
 
-func newMembers() *Members {
-	return &Members{byID: make(map[string]Member)}
+func newMembers[T any]() *Members[T] {
+	return &Members[T]{byID: make(map[string]Member[T])}
 }
 
 // Count returns the number of members currently present.
-func (m *Members) Count() int {
+func (m *Members[T]) Count() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.order)
 }
 
 // Get returns the member with the given user ID, if present.
-func (m *Members) Get(userID string) (Member, bool) {
+func (m *Members[T]) Get(userID string) (Member[T], bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	mem, ok := m.byID[userID]
@@ -57,7 +56,7 @@ func (m *Members) Get(userID string) (Member, bool) {
 }
 
 // Me returns the member representing the current client, if known.
-func (m *Members) Me() (Member, bool) {
+func (m *Members[T]) Me() (Member[T], bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	mem, ok := m.byID[m.meID]
@@ -65,10 +64,10 @@ func (m *Members) Me() (Member, bool) {
 }
 
 // Slice returns a snapshot copy of the members in their original order.
-func (m *Members) Slice() []Member {
+func (m *Members[T]) Slice() []Member[T] {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]Member, 0, len(m.order))
+	out := make([]Member[T], 0, len(m.order))
 	for _, id := range m.order {
 		out = append(out, m.byID[id])
 	}
@@ -78,16 +77,16 @@ func (m *Members) Slice() []Member {
 // Each executes the provided function for every member in the presence channel.
 //
 // It iterates on a copy of the members in the original order of their addition.
-func (m *Members) Each(fn func(Member)) {
+func (m *Members[T]) Each(fn func(Member[T])) {
 	for _, mem := range m.Slice() {
 		fn(mem)
 	}
 }
 
-func (m *Members) reset(members []Member, meID string) {
+func (m *Members[T]) reset(members []Member[T], meID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.byID = make(map[string]Member, len(members))
+	m.byID = make(map[string]Member[T], len(members))
 	m.order = m.order[:0]
 	m.meID = meID
 	for _, mem := range members {
@@ -98,7 +97,7 @@ func (m *Members) reset(members []Member, meID string) {
 	}
 }
 
-func (m *Members) add(mem Member) {
+func (m *Members[T]) add(mem Member[T]) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.byID[mem.UserID]; !exists {
@@ -107,7 +106,7 @@ func (m *Members) add(mem Member) {
 	m.byID[mem.UserID] = mem
 }
 
-func (m *Members) remove(userID string) {
+func (m *Members[T]) remove(userID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.byID[userID]; !exists {
@@ -130,18 +129,23 @@ type presenceSubscriptionData struct {
 	} `json:"presence"`
 }
 
-func parsePresenceMembers(data json.RawMessage) []Member {
+func parsePresenceMembers[T any](data json.RawMessage, decode MemberDecoder[T]) ([]Member[T], error) {
 	raw := unwrapJSONString(data)
 	var p presenceSubscriptionData
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil
+		return nil, fmt.Errorf("pusher: parsing presence members: %w", err)
 	}
-	members := make([]Member, 0, len(p.Presence.IDs))
+	members := make([]Member[T], 0, len(p.Presence.IDs))
+	var errs []error
 	for _, idRaw := range p.Presence.IDs {
 		id := rawToString(idRaw)
-		members = append(members, Member{UserID: id, UserInfo: p.Presence.Hash[id]})
+		info, err := decodeMemberInfo(p.Presence.Hash[id], decode)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pusher: decoding user_info for member %q: %w", id, err))
+		}
+		members = append(members, Member[T]{UserID: id, UserInfo: info})
 	}
-	return members
+	return members, errors.Join(errs...)
 }
 
 type memberEventData struct {
@@ -149,11 +153,30 @@ type memberEventData struct {
 	UserInfo json.RawMessage `json:"user_info"`
 }
 
-func parseMember(data json.RawMessage) Member {
+func parseMember[T any](data json.RawMessage, decode MemberDecoder[T]) (Member[T], error) {
 	raw := unwrapJSONString(data)
 	var m memberEventData
-	_ = json.Unmarshal(raw, &m)
-	return Member{UserID: rawToString(m.UserID), UserInfo: m.UserInfo}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Member[T]{}, fmt.Errorf("pusher: parsing member event: %w", err)
+	}
+	id := rawToString(m.UserID)
+	info, err := decodeMemberInfo(m.UserInfo, decode)
+	if err != nil {
+		err = fmt.Errorf("pusher: decoding user_info for member %q: %w", id, err)
+	}
+	return Member[T]{UserID: id, UserInfo: info}, err
+}
+
+func decodeMemberInfo[T any](raw json.RawMessage, decode MemberDecoder[T]) (T, error) {
+	var zero T
+	if len(raw) == 0 {
+		return zero, nil
+	}
+	info, err := decode(raw)
+	if err != nil {
+		return zero, err
+	}
+	return info, nil
 }
 
 // userIDFromChannelData extracts the user_id from the channel_data string we
