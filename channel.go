@@ -43,6 +43,8 @@ func channelTypeFor(name string) ChannelType {
 type ChannelHandle interface {
 	ChannelName() string
 	Bind(string, EventHandler) func()
+	Unbind(string)
+	UnbindAll()
 	IsSubscribed() bool
 	SubscriptionCount() (int, bool)
 }
@@ -129,6 +131,21 @@ func (c *Channel[T]) Bind(event string, handler EventHandler) (unbind func()) {
 			c.handlers[event] = removeEventBinding(c.handlers[event], binding)
 		})
 	}
+}
+
+// Unbind removes every handler bound to the event name on this channel.
+func (c *Channel[T]) Unbind(event string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.handlers, event)
+}
+
+// UnbindAll removes every handler on this channel, including member handlers.
+func (c *Channel[T]) UnbindAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.handlers)
+	c.memberAdded, c.memberRemoved = nil, nil
 }
 
 // IsSubscribed reports whether the subscription has been acknowledged by Pusher.

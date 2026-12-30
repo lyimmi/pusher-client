@@ -254,6 +254,10 @@ On presence channels, `Event.UserID` names the sender of a client event. Cache
 channels (`cache-`, `private-cache-`, `private-encrypted-cache-`) receive
 `pusher:cache_miss` when nothing is cached.
 
+Remove handlers with the function returned by `Bind`, or with `Unbind(event)`
+and `UnbindAll()` on a channel or the client. `client.Channels()` lists the
+registered channels.
+
 Channel and client handlers also receive `pusher:subscription_succeeded`,
 `pusher:member_added` and `pusher:member_removed`, after the member set is
 updated; `"*"` handlers see these names rather than the `pusher_internal:` ones.

@@ -264,6 +264,20 @@ func (c *Client) Bind(event string, handler EventHandler) (unbind func()) {
 	}
 }
 
+// Unbind removes every global handler bound to the event name.
+func (c *Client) Unbind(event string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.globalHandlers, event)
+}
+
+// UnbindAll removes every global handler. Channel handlers are not affected.
+func (c *Client) UnbindAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.globalHandlers)
+}
+
 // Connect establishes the WebSocket connection and blocks until the connection is established or the context is cancelled.
 func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
@@ -928,6 +942,17 @@ func (c *Client) Channel(name string) ChannelHandle {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.channels[name]
+}
+
+// Channels returns the handles of all registered channels in no particular order.
+func (c *Client) Channels() []ChannelHandle {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]ChannelHandle, 0, len(c.channels))
+	for _, ch := range c.channels {
+		out = append(out, ch)
+	}
+	return out
 }
 
 // ChannelAs returns the existing channel as a typed handle. It returns false
