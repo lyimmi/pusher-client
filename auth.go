@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Authorizer produces the auth signature required to subscribe to private and
@@ -215,7 +216,7 @@ type EndpointAuthorizer struct {
 	// "https://your-app.test/broadcasting/auth".
 	Endpoint string
 
-	// Client is the HTTP client used for requests. Defaults to http.DefaultClient.
+	// Client is the HTTP client used for requests. Defaults to a client with a 30s timeout.
 	Client *http.Client
 
 	// Headers are added to every auth request. Use this for token auth
@@ -305,12 +306,16 @@ func (a *EndpointAuthorizer) AuthenticateUser(socketID string) (string, string, 
 	return parsed.Auth, parsed.UserData, nil
 }
 
+// defaultHTTPClient is used by EndpointAuthorizer without a Client. The timeout
+// keeps a stalled endpoint from blocking Connect and Close forever.
+var defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 // post sends fields, together with the configured params and headers, to the
 // endpoint and returns the response body. Params never override fields.
 func (a *EndpointAuthorizer) post(fields map[string]string) ([]byte, error) {
 	client := a.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultHTTPClient
 	}
 
 	ctx := a.Context

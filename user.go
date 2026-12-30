@@ -19,6 +19,10 @@ type User struct {
 	// events holds the bindings; it is not a subscribed channel.
 	events *Channel[struct{}]
 
+	// sending is held while authenticating and queueing pusher:signin, so that
+	// a connecting client cannot subscribe before the frame is queued.
+	sending sync.Mutex
+
 	mu      sync.RWMutex
 	wanted  bool   // SignIn was called
 	pending string // socket ID of the unacknowledged attempt, if any
@@ -119,6 +123,8 @@ func (c *Client) SignIn() error {
 }
 
 func (c *Client) sendSignIn() error {
+	c.user.sending.Lock()
+	defer c.user.sending.Unlock()
 	socketID := c.SocketID()
 	if !c.user.begin(socketID) {
 		return nil

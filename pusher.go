@@ -98,6 +98,9 @@ type Client struct {
 	// reconnecting guards against running more than one reconnect loop at once.
 	reconnecting bool
 
+	// lastCloseCode is the close code of the last lost connection.
+	lastCloseCode int
+
 	// global event handlers (bound via Bind on the client itself).
 	globalHandlers map[string][]*eventHandlerBinding
 
@@ -1095,6 +1098,7 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
 	c.connCancel = nil
 	conn = c.conn
 	c.conn = nil
+	c.lastCloseCode = code
 	alreadyReconnecting := c.reconnecting
 	startReconnect := !closing && c.opts.AutoReconnect && !fatal && !alreadyReconnecting
 	if startReconnect {
@@ -1195,8 +1199,13 @@ func (c *Client) armUnavailable() (disarm func()) {
 // the server forbids it, or the client is closed. code is the close code of the lost connection.
 func (c *Client) reconnect(code int) {
 	disarm := c.armUnavailable()
+	// done is set once a later disconnect starts its own loop.
+	done := false
 	defer func() {
 		disarm()
+		if done {
+			return
+		}
 		c.mu.Lock()
 		c.reconnecting = false
 		c.mu.Unlock()
@@ -1234,10 +1243,23 @@ func (c *Client) reconnect(code int) {
 			slog.Duration("delay", delay))
 		err := c.dial(ctx)
 		if err == nil {
-			c.debug("reconnect succeeded", slog.Int("attempt", attempt))
-			return
+			// The connection may already be gone again, lost while dial was
+			// still signing in or resubscribing. This loop then has to go on.
+			c.mu.Lock()
+			done = c.conn != nil
+			if done {
+				c.reconnecting = false
+			}
+			code = c.lastCloseCode
+			c.mu.Unlock()
+			if done {
+				c.debug("reconnect succeeded", slog.Int("attempt", attempt))
+				return
+			}
+		} else {
+			code = closeCode(err)
 		}
-		if code = closeCode(err); isFatalCode(code) {
+		if isFatalCode(code) {
 			c.debug("not reconnecting: fatal close code", slog.Int("code", code))
 			return
 		}
