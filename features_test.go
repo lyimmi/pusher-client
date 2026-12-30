@@ -1,7 +1,12 @@
 package pusher
 
 import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -121,6 +126,61 @@ func TestUnbind(t *testing.T) {
 	c.Unsubscribe("b")
 	if got := names(); !slices.Equal(got, []string{"presence-p"}) {
 		t.Errorf("Channels after Unsubscribe = %v", got)
+	}
+}
+
+func TestEndpointRequest(t *testing.T) {
+	for _, tc := range []struct {
+		json        bool
+		contentType string
+	}{
+		{false, "application/x-www-form-urlencoded"},
+		{true, "application/json"},
+	} {
+		var header http.Header
+		var body map[string]string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			header = r.Header
+			body = map[string]string{}
+			if tc.json {
+				_ = json.NewDecoder(r.Body).Decode(&body)
+			} else {
+				_ = r.ParseForm()
+				for k := range r.PostForm {
+					body[k] = r.PostForm.Get(k)
+				}
+			}
+			_, _ = w.Write([]byte(`{"auth":"k:sig"}`))
+		}))
+
+		calls := 0
+		auth := &EndpointAuthorizer{
+			Endpoint: srv.URL,
+			JSON:     tc.json,
+			Params:   map[string]string{"a": "1", "socket_id": "evil"},
+			ParamsFunc: func() map[string]string {
+				calls++
+				return map[string]string{"b": strconv.Itoa(calls), "channel_name": "evil"}
+			},
+			Headers:     map[string]string{"X-Token": "static"},
+			HeadersFunc: func() map[string]string { return map[string]string{"X-Token": "fresh"} },
+		}
+		for n := 1; n <= 2; n++ {
+			if _, _, err := auth.Authorize("9.9", "private-a"); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"socket_id": "9.9", "channel_name": "private-a", "a": "1", "b": strconv.Itoa(n)}
+			if !maps.Equal(body, want) {
+				t.Errorf("json=%v body = %v, want %v", tc.json, body, want)
+			}
+			if got := header.Get("Content-Type"); got != tc.contentType {
+				t.Errorf("Content-Type = %q", got)
+			}
+			if got := header.Get("X-Token"); got != "fresh" {
+				t.Errorf("X-Token = %q", got)
+			}
+		}
+		srv.Close()
 	}
 }
 

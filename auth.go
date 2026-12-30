@@ -1,7 +1,6 @@
 package pusher
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -11,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -168,10 +168,20 @@ type EndpointAuthorizer struct {
 	// (e.g. "X-CSRF-TOKEN": "...").
 	Headers map[string]string
 
-	// Form, when true, sends the request as application/x-www-form-urlencoded
-	// (the canonical Pusher/Laravel Echo format) instead of application/json.
-	// Laravel accepts both; enable this if your endpoint only reads form input.
-	Form bool
+	// HeadersFunc, when set, is called on every request; its values override
+	// Headers. Use it for tokens that expire.
+	HeadersFunc func() map[string]string
+
+	// JSON sends the request as application/json instead of the default
+	// application/x-www-form-urlencoded used by Pusher clients.
+	JSON bool
+
+	// Params are added to the body of every request.
+	Params map[string]string
+
+	// ParamsFunc, when set, is called on every request; its values override
+	// Params.
+	ParamsFunc func() map[string]string
 
 	// Context optionally bounds each auth request. When nil, context.Background
 	// is used.
@@ -192,54 +202,9 @@ func (a *EndpointAuthorizer) AuthorizeEncrypted(socketID, channelName string) (s
 }
 
 func (a *EndpointAuthorizer) authorize(socketID, channelName string) (string, string, []byte, error) {
-	client := a.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-
-	ctx := a.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	var (
-		bodyReader  io.Reader
-		contentType string
-	)
-	if a.Form {
-		form := url.Values{}
-		form.Set("socket_id", socketID)
-		form.Set("channel_name", channelName)
-		bodyReader = strings.NewReader(form.Encode())
-		contentType = "application/x-www-form-urlencoded"
-	} else {
-		body, _ := json.Marshal(map[string]string{
-			"socket_id":    socketID,
-			"channel_name": channelName,
-		})
-		bodyReader = bytes.NewReader(body)
-		contentType = "application/json"
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Endpoint, bodyReader)
+	data, err := a.post(map[string]string{"socket_id": socketID, "channel_name": channelName})
 	if err != nil {
 		return "", "", nil, err
-	}
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Accept", "application/json")
-	for k, v := range a.Headers {
-		req.Header.Set(k, v)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", nil, err
-	}
-	defer resp.Body.Close()
-
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", "", nil, &AuthHTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 	}
 
 	var parsed struct {
@@ -263,6 +228,66 @@ func (a *EndpointAuthorizer) authorize(socketID, channelName string) (string, st
 	}
 
 	return parsed.Auth, decodeChannelData(parsed.ChannelData), sharedSecret, nil
+}
+
+// post sends fields, together with the configured params and headers, to the
+// endpoint and returns the response body. Params never override fields.
+func (a *EndpointAuthorizer) post(fields map[string]string) ([]byte, error) {
+	client := a.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+
+	ctx := a.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	params := map[string]string{}
+	maps.Copy(params, a.Params)
+	if a.ParamsFunc != nil {
+		maps.Copy(params, a.ParamsFunc())
+	}
+	maps.Copy(params, fields)
+
+	var body, contentType string
+	if a.JSON {
+		encoded, _ := json.Marshal(params)
+		body, contentType = string(encoded), "application/json"
+	} else {
+		form := url.Values{}
+		for k, v := range params {
+			form.Set(k, v)
+		}
+		body, contentType = form.Encode(), "application/x-www-form-urlencoded"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Endpoint, strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/json")
+	for k, v := range a.Headers {
+		req.Header.Set(k, v)
+	}
+	if a.HeadersFunc != nil {
+		for k, v := range a.HeadersFunc() {
+			req.Header.Set(k, v)
+		}
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, &AuthHTTPError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+	}
+	return data, nil
 }
 
 // decodeChannelData normalises the channel_data returned by an auth endpoint.

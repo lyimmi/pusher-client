@@ -399,8 +399,15 @@ client := pusher.New("your-app-key", pusher.Options{
 		// Token auth (Sanctum/Passport). For session auth send the
 		// X-CSRF-TOKEN header and a cookie via a custom *http.Client.
 		Headers: map[string]string{"Authorization": "Bearer " + apiToken},
-		// Optional: send application/x-www-form-urlencoded instead of JSON.
-		// Form: true,
+		// Optional: send application/json instead of
+		// application/x-www-form-urlencoded.
+		// JSON: true,
+		// Optional: extra body params; the Func variants run on every request.
+		// Params:      map[string]string{"guard": "api"},
+		// ParamsFunc:  func() map[string]string { return nil },
+		// HeadersFunc: func() map[string]string {
+		// 	return map[string]string{"Authorization": "Bearer " + freshToken()}
+		// },
 	},
 })
 
@@ -428,8 +435,8 @@ Notes for Laravel:
   middleware. For a non-browser Go client use an API token guard (Sanctum /
   Passport) and pass it via `Headers`. For session/cookie auth you'll also need
   a CSRF token and a cookie jar (supply a custom `*http.Client`).
-- **Content type** — Laravel accepts both JSON (default) and form-encoded
-  (`Form: true`) auth requests.
+- **Content type** — auth requests are form-encoded by default, like the
+  official Pusher clients; set `JSON: true` to send JSON. Laravel accepts both.
 
 ## Options
 

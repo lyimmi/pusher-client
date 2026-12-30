@@ -46,6 +46,7 @@ func TestEndpointAuthorizerLaravelChannelData(t *testing.T) {
 
 	auth := &EndpointAuthorizer{
 		Endpoint: srv.URL,
+		JSON:     true,
 		Headers:  map[string]string{"Authorization": "Bearer tok-123"},
 	}
 
@@ -90,7 +91,7 @@ func TestEndpointAuthorizerFormEncoding(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	auth := &EndpointAuthorizer{Endpoint: srv.URL, Form: true}
+	auth := &EndpointAuthorizer{Endpoint: srv.URL}
 	token, _, err := auth.Authorize("9.9", "private-orders")
 	if err != nil {
 		t.Fatalf("Authorize: %v", err)
