@@ -25,6 +25,9 @@ type scriptServer struct {
 	mu    sync.Mutex
 	conn  *websocket.Conn
 	conns int
+
+	rejecting bool
+	closeCode int
 }
 
 func newScriptServer(t *testing.T) *scriptServer {
@@ -36,6 +39,13 @@ func newScriptServer(t *testing.T) *scriptServer {
 }
 
 func (s *scriptServer) handle(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	rejecting := s.rejecting
+	s.mu.Unlock()
+	if rejecting {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -45,6 +55,13 @@ func (s *scriptServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.conn = conn
 	s.conns++
+	if s.closeCode != 0 {
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(s.closeCode, ""), time.Now().Add(testTimeout))
+		s.mu.Unlock()
+		_, _, _ = conn.ReadMessage()
+		return
+	}
 	// Socket IDs are "1.1", "2.1", ... per connection.
 	_ = conn.WriteJSON(Event{
 		Event: eventConnectionEstablished,
@@ -65,6 +82,26 @@ func (s *scriptServer) handle(w http.ResponseWriter, r *http.Request) {
 
 func (s *scriptServer) host() string {
 	return strings.TrimPrefix(s.srv.URL, "http://")
+}
+
+// reject makes the server refuse upgrades while on is true.
+func (s *scriptServer) reject(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejecting = on
+}
+
+// closeOnConnect makes the server close new connections with code.
+func (s *scriptServer) closeOnConnect(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeCode = code
+}
+
+func (s *scriptServer) connCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conns
 }
 
 // next returns the next frame sent by the client.

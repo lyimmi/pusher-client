@@ -39,6 +39,9 @@ const (
 	StateConnected
 	StateDisconnected
 	StateClosed
+	// StateUnavailable means no connection could be made for
+	// Options.UnavailableTimeout; retries continue if AutoReconnect is set.
+	StateUnavailable
 )
 
 func (s ConnectionState) String() string {
@@ -53,6 +56,8 @@ func (s ConnectionState) String() string {
 		return "disconnected"
 	case StateClosed:
 		return "closed"
+	case StateUnavailable:
+		return "unavailable"
 	default:
 		return "unknown"
 	}
@@ -194,6 +199,13 @@ func (c *Client) enqueueCallback(callback func()) {
 		return
 	default:
 	}
+	// Queue without looking at clientDone while there is room, so callbacks
+	// raised during Disconnect are not dropped.
+	select {
+	case c.callbackQueue <- callback:
+		return
+	default:
+	}
 	select {
 	case c.callbackQueue <- callback:
 	case <-c.callbackCtx.Done():
@@ -284,7 +296,7 @@ func (c *Client) UnbindAll() {
 // Connect establishes the WebSocket connection and blocks until the connection is established or the context is cancelled.
 func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
-	if c.state == StateConnected || c.state == StateConnecting {
+	if c.state == StateConnected || c.state == StateConnecting || c.state == StateUnavailable {
 		c.mu.Unlock()
 		return ErrAlreadyConnected
 	}
@@ -315,6 +327,7 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	dialCtx, dialCancel := context.WithTimeout(clientCtx, c.opts.DialTimeout)
 	defer dialCancel()
+	defer c.armUnavailable()()
 
 	err := c.dial(dialCtx)
 	if err != nil {
@@ -477,8 +490,13 @@ func (c *Client) readLoop(conn *websocket.Conn, established chan error) {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			c.debug("read error", slog.Any("error", err))
-			signal(ErrNotConnected)
-			c.handleDisconnect(conn, translateCloseError(err))
+			cause := translateCloseError(err)
+			if _, ok := errors.AsType[*ServerCloseError](cause); ok {
+				signal(cause)
+			} else {
+				signal(ErrNotConnected)
+			}
+			c.handleDisconnect(conn, cause)
 			return
 		}
 
@@ -1035,11 +1053,8 @@ func (c *Client) resetSubscriptions() {
 }
 
 func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
-	fatal := false
-	var sce *ServerCloseError
-	if errors.As(cause, &sce) && sce.Fatal() {
-		fatal = true
-	}
+	code := closeCode(cause)
+	fatal := isFatalCode(code)
 
 	c.mu.Lock()
 	if c.conn != conn {
@@ -1075,7 +1090,7 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
 	if !startReconnect {
 		if fatal {
 			c.debug("not reconnecting: fatal close code",
-				slog.Int("code", sce.Code))
+				slog.Int("code", code))
 		}
 		return
 	}
@@ -1083,7 +1098,7 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
 	c.debug("scheduling reconnect")
 	go func() {
 		defer c.wg.Done()
-		c.reconnect()
+		c.reconnect(code)
 	}()
 }
 
@@ -1096,13 +1111,67 @@ func translateCloseError(err error) error {
 	return err
 }
 
+// closeCode returns the Pusher error code carried by err, or 0.
+func closeCode(err error) int {
+	if sce, ok := errors.AsType[*ServerCloseError](err); ok {
+		return sce.Code
+	}
+	if pe, ok := errors.AsType[*PusherError](err); ok {
+		return pe.Code
+	}
+	return 0
+}
+
+// isFatalCode reports whether code forbids reconnecting.
+func isFatalCode(code int) bool {
+	return code >= 4000 && code <= 4099
+}
+
+// reconnectDelay returns how long to wait before a reconnect attempt, following
+// the Pusher close code ranges: 4200-4299 reconnect immediately the first time,
+// 4100-4199 wait at least a second, anything else uses the jittered backoff.
+func reconnectDelay(code, attempt int, backoff time.Duration) time.Duration {
+	if code >= 4200 && code <= 4299 && attempt == 1 {
+		return 0
+	}
+	delay := backoff
+	if delay > 0 {
+		delay = time.Duration(rand.Int63n(int64(delay)) + int64(delay)/2)
+	}
+	if code >= 4100 && code <= 4199 {
+		delay = max(delay, time.Second)
+	}
+	return delay
+}
+
+// armUnavailable moves the client to StateUnavailable if it is still not
+// connected after UnavailableTimeout. The returned func disarms it.
+func (c *Client) armUnavailable() (disarm func()) {
+	disarmed := false // guarded by c.mu
+	timer := time.AfterFunc(c.opts.UnavailableTimeout, func() {
+		c.setStateIf(StateUnavailable, func() bool {
+			return !disarmed && !c.closing &&
+				(c.state == StateConnecting || c.state == StateDisconnected)
+		})
+	})
+	return func() {
+		timer.Stop()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		disarmed = true
+	}
+}
+
 // reconnect retries the connection using exponential backoff until it succeeds, the attempt cap is reached,
-// or the client is closed.
-func (c *Client) reconnect() {
+// the server forbids it, or the client is closed. code is the close code of the lost connection.
+func (c *Client) reconnect(code int) {
+	disarm := c.armUnavailable()
 	defer func() {
+		disarm()
 		c.mu.Lock()
 		c.reconnecting = false
 		c.mu.Unlock()
+		c.setStateIf(StateDisconnected, func() bool { return c.state == StateUnavailable })
 	}()
 
 	attempt := 0
@@ -1121,10 +1190,7 @@ func (c *Client) reconnect() {
 		attempt++
 
 		// Sleep with full jitter, but stay responsive to cancellation.
-		delay := min(backoff, c.opts.MaxReconnectInterval)
-		if delay > 0 {
-			delay = time.Duration(rand.Int63n(int64(delay)) + int64(delay)/2)
-		}
+		delay := reconnectDelay(code, attempt, min(backoff, c.opts.MaxReconnectInterval))
 		select {
 		case <-ctx.Done():
 			return
@@ -1137,8 +1203,13 @@ func (c *Client) reconnect() {
 		c.debug("reconnect attempt",
 			slog.Int("attempt", attempt),
 			slog.Duration("delay", delay))
-		if err := c.dial(ctx); err == nil {
+		err := c.dial(ctx)
+		if err == nil {
 			c.debug("reconnect succeeded", slog.Int("attempt", attempt))
+			return
+		}
+		if code = closeCode(err); isFatalCode(code) {
+			c.debug("not reconnecting: fatal close code", slog.Int("code", code))
 			return
 		}
 
@@ -1262,13 +1333,18 @@ func (c *Client) disconnect(permanent bool) error {
 }
 
 func (c *Client) setState(next ConnectionState) {
+	c.setStateIf(next, func() bool {
+		// While retrying, stay unavailable until connected.
+		return c.state != StateUnavailable || !c.reconnecting ||
+			(next != StateConnecting && next != StateDisconnected)
+	})
+}
+
+// setStateIf changes the state when allowed, called with c.mu held, permits it.
+func (c *Client) setStateIf(next ConnectionState, allowed func() bool) {
 	c.mu.Lock()
 	prev := c.state
-	if prev == next {
-		c.mu.Unlock()
-		return
-	}
-	if prev == StateClosed {
+	if prev == next || prev == StateClosed || !allowed() {
 		c.mu.Unlock()
 		return
 	}

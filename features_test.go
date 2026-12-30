@@ -1,6 +1,7 @@
 package pusher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientEventUserID(t *testing.T) {
@@ -212,6 +214,71 @@ func TestTriggerBeforeSubscribed(t *testing.T) {
 	}
 	if got := buf.String(); !strings.Contains(got, "before subscription succeeded") {
 		t.Errorf("log = %s", got)
+	}
+}
+
+func TestReconnectDelay(t *testing.T) {
+	if d := reconnectDelay(4200, 1, 3*time.Second); d != 0 {
+		t.Errorf("4200 first attempt = %v, want 0", d)
+	}
+	if d := reconnectDelay(4200, 2, 3*time.Second); d <= 0 {
+		t.Errorf("4200 second attempt = %v, want > 0", d)
+	}
+	if d := reconnectDelay(4100, 1, 10*time.Millisecond); d < time.Second {
+		t.Errorf("4100 = %v, want >= 1s", d)
+	}
+	if d := reconnectDelay(0, 1, 10*time.Millisecond); d < 5*time.Millisecond || d >= 15*time.Millisecond {
+		t.Errorf("default = %v, want [5ms,15ms)", d)
+	}
+}
+
+func TestFatalDuringReconnect(t *testing.T) {
+	s := newScriptServer(t)
+	connect(t, s, Options{AutoReconnect: true, ReconnectInterval: 10 * time.Millisecond})
+	s.closeOnConnect(4001)
+	s.closeWith(t, 1011)
+	time.Sleep(300 * time.Millisecond)
+	if n := s.connCount(); n != 2 {
+		t.Errorf("connections = %d, want 2", n)
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	s := newScriptServer(t)
+	c := connect(t, s, Options{
+		AutoReconnect:        true,
+		ReconnectInterval:    20 * time.Millisecond,
+		MaxReconnectInterval: 20 * time.Millisecond,
+		UnavailableTimeout:   50 * time.Millisecond,
+	})
+	states := make(chan ConnectionState, 100)
+	c.OnStateChange(func(_, next ConnectionState) { states <- next })
+	until := func(want ConnectionState) {
+		t.Helper()
+		for recv(t, states) != want {
+		}
+	}
+
+	s.reject(true)
+	s.closeWith(t, 1011)
+	until(StateUnavailable)
+	if err := c.Connect(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
+		t.Errorf("Connect while unavailable = %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	s.reject(false)
+	if got := recv(t, states); got != StateConnected {
+		t.Fatalf("state after unavailable = %v, want connected", got)
+	}
+
+	s.reject(true)
+	s.closeWith(t, 1011)
+	until(StateUnavailable)
+	if err := c.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if got := recv(t, states); got != StateDisconnected {
+		t.Errorf("state after Disconnect = %v, want disconnected", got)
 	}
 }
 

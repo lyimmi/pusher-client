@@ -18,7 +18,9 @@ const (
 	defaultDialTimeout     = 5 * time.Second
 	defaultActivityTimeout = 55 * time.Second
 	defaultPongTimeout     = 30 * time.Second
-	defaultWriteTimeout    = 10 * time.Second
+
+	defaultUnavailableTimeout = 10 * time.Second
+	defaultWriteTimeout       = 10 * time.Second
 )
 
 // Options configures a Pusher Client.
@@ -44,6 +46,10 @@ type Options struct {
 	// PongTimeout is how long to wait for a pong (or any inbound activity)
 	// after a ping before treating the connection as dead and reconnecting.
 	PongTimeout time.Duration
+
+	// UnavailableTimeout is how long connecting may take, including retries,
+	// before the state becomes StateUnavailable.
+	UnavailableTimeout time.Duration
 
 	// WriteTimeout bounds how long a single frame write may block before the
 	// connection is considered failed.
@@ -108,6 +114,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.PongTimeout == 0 {
 		o.PongTimeout = defaultPongTimeout
+	}
+	if o.UnavailableTimeout == 0 {
+		o.UnavailableTimeout = defaultUnavailableTimeout
 	}
 	if o.WriteTimeout == 0 {
 		o.WriteTimeout = defaultWriteTimeout

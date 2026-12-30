@@ -110,6 +110,16 @@ Callbacks should call `Shutdown` instead; it requests shutdown without waiting
 on the callback currently running. `Done` closes when connection and callback
 workers have stopped.
 
+### Connection states and close codes
+
+States are `initialized`, `connecting`, `connected`, `disconnected`,
+`unavailable` (no connection for `UnavailableTimeout`; retries continue with
+`AutoReconnect`) and `closed`.
+
+With `AutoReconnect`, Pusher close codes decide what happens: `4000`–`4099`
+never reconnect, `4100`–`4199` wait at least a second, `4200`–`4299` reconnect
+immediately, anything else uses exponential backoff.
+
 ## Configuration from `.env`
 
 Configure the client from a `.env` file (or the process environment) instead of
@@ -458,6 +468,7 @@ Notes for Laravel:
 | `MaxReconnectAttempts` | `0` (unlimited)      | Cap reconnect attempts                        |
 | `ReconnectInterval`    | `3s`                 | Base backoff between reconnect attempts        |
 | `MaxReconnectInterval` | `30s`                | Cap on the exponential backoff delay          |
+| `UnavailableTimeout`   | `10s`                | Time without a connection before `unavailable` |
 | `Auth`                 | `nil`                | Authorizer for private/presence channels      |
 | `TLSConfig`            | `nil`                | Custom `*tls.Config` for secure connections   |
 | `TLSSkipVerify`        | `false`              | Skip TLS cert verification (dev only)         |
