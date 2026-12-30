@@ -36,6 +36,10 @@ protocol docs win.
   `PUSHER_SECURE` keeps its meaning.
 - `EndpointAuthorizer.Form` is replaced by `JSON`. The default request becomes
   `application/x-www-form-urlencoded`, which is what Pusher clients send.
+  JSON requests stay a supported option: `JSON: true` sends
+  `application/json` for both channel authorization and user authentication,
+  including any configured params. Code relying on today's JSON default must
+  set it.
 - On channel and client `"*"` handlers, `pusher:` events replace their
   `pusher_internal:` twins. Binding a `pusher_internal:` name still works.
 - `ChannelHandle` gains `Unbind` and `UnbindAll`.
