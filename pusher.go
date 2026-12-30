@@ -6,6 +6,7 @@ package pusher
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -533,7 +534,8 @@ func (c *Client) routeEvent(ev Event) {
 			case eventMemberRemoved:
 				ch.handleMemberRemoved(ev.Data)
 			default:
-				if ch.channelType() == EncryptedChannel {
+				system := strings.HasPrefix(ev.Event, "pusher:") || strings.HasPrefix(ev.Event, "pusher_internal:")
+				if ch.channelType() == EncryptedChannel && !system {
 					decrypted, ok := c.decryptForChannel(ch, ev)
 					if !ok {
 						return
@@ -803,10 +805,17 @@ func (c *Client) sendSubscribe(ch channelCore) error {
 
 func (c *Client) authorize(socketID, channelName string) (auth string, channelData string, sharedSecret []byte, err error) {
 	if ea, ok := c.opts.Auth.(EncryptedAuthorizer); ok {
-		return ea.AuthorizeEncrypted(socketID, channelName)
+		auth, channelData, sharedSecret, err = ea.AuthorizeEncrypted(socketID, channelName)
+	} else {
+		auth, channelData, err = c.opts.Auth.Authorize(socketID, channelName)
 	}
-	auth, channelData, err = c.opts.Auth.Authorize(socketID, channelName)
-	return auth, channelData, nil, err
+	key := c.opts.EncryptionMasterKey
+	if err == nil && len(sharedSecret) == 0 && len(key) == keySize &&
+		channelTypeFor(channelName) == EncryptedChannel {
+		sum := sha256.Sum256(append([]byte(channelName), key...))
+		sharedSecret = sum[:]
+	}
+	return auth, channelData, sharedSecret, err
 }
 
 // Unsubscribe removes the subscription to a channel.
