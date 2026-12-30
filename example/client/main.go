@@ -14,6 +14,10 @@
 //	# Or sign locally with the app secret (no auth server; e.g. Soketi dev).
 //	# Host/port come from .env (PUSHER_HOST / PUSHER_PORT) or PUSHER_SECRET.
 //	go run ./example -channel chat -event message -key APP_KEY -secret APP_SECRET
+//
+//	# User sign-in, server-to-user events and watchlist: set
+//	# PUSHER_USER_AUTH_ENDPOINT, or PUSHER_USER_ID with PUSHER_SECRET (and
+//	# optionally PUSHER_WATCHLIST, a comma-separated list of user IDs).
 package main
 
 import (
@@ -24,6 +28,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -89,6 +94,8 @@ func main() {
 		}
 	}
 
+	opts.UserAuth = userAuth(key2)
+
 	client := pusher.New(key2, opts)
 
 	client.OnStateChange(func(prev, next pusher.ConnectionState) {
@@ -107,6 +114,10 @@ func main() {
 	defer client.Close()
 
 	log.Printf("connected with socket id %s", client.SocketID())
+
+	if opts.UserAuth != nil {
+		signIn(client, *eventName)
+	}
 
 	// 1) Public channel: subscribe and listen.
 	ch, err := client.Subscribe(*channelName)
@@ -163,6 +174,45 @@ func main() {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
 	log.Println("shutting down")
+}
+
+// userAuth builds the user authenticator from the environment, or nil.
+func userAuth(key string) pusher.UserAuthenticator {
+	if endpoint := os.Getenv("PUSHER_USER_AUTH_ENDPOINT"); endpoint != "" {
+		return &pusher.EndpointAuthorizer{Endpoint: endpoint}
+	}
+	id, secret := os.Getenv("PUSHER_USER_ID"), os.Getenv(pusher.EnvSecret)
+	if id == "" || secret == "" {
+		return nil
+	}
+	return &pusher.SecretAuthorizer{Key: key, Secret: secret, User: func() (any, error) {
+		user := map[string]any{"id": id}
+		if list := os.Getenv("PUSHER_WATCHLIST"); list != "" {
+			user["watchlist"] = strings.Split(list, ",")
+		}
+		return user, nil
+	}}
+}
+
+// signIn binds the user and watchlist handlers and signs in.
+func signIn(client *pusher.Client, eventName string) {
+	client.Bind("pusher:signin_success", func(pusher.Event) {
+		log.Printf("signed in as %s", client.User().ID())
+	})
+	client.User().Bind("pusher:signin_error", func(ev pusher.Event) {
+		log.Printf("sign-in failed: %s", ev.String())
+	})
+	client.User().Bind(eventName, func(ev pusher.Event) {
+		log.Printf("[user] %s: %s", ev.Event, ev.String())
+	})
+	for _, name := range []string{"online", "offline"} {
+		client.Watchlist().Bind(name, func(ev pusher.WatchlistEvent) {
+			log.Printf("watchlist %s: %v", ev.Name, ev.UserIDs)
+		})
+	}
+	if err := client.SignIn(); err != nil {
+		log.Printf("sign-in: %v", err)
+	}
 }
 
 // waitSubscribed blocks until the channel reports subscribed or the timeout
