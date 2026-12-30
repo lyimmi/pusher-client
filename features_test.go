@@ -2,11 +2,13 @@ package pusher
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -181,6 +183,35 @@ func TestEndpointRequest(t *testing.T) {
 			}
 		}
 		srv.Close()
+	}
+}
+
+func TestChannelName(t *testing.T) {
+	c := New("k", Options{})
+	for _, name := range []string{"", "a b", "#x", strings.Repeat("a", 165)} {
+		if _, err := c.Subscribe(name); !errors.Is(err, ErrInvalidChannelName) {
+			t.Errorf("Subscribe(%q) err = %v, want ErrInvalidChannelName", name, err)
+		}
+	}
+	if got := c.Channels(); len(got) != 0 {
+		t.Errorf("Channels = %v, want none", got)
+	}
+	for _, name := range []string{strings.Repeat("a", 164), "a_-=@,.;9"} {
+		if _, err := c.Subscribe(name); err != nil {
+			t.Errorf("Subscribe(%q): %v", name, err)
+		}
+	}
+}
+
+func TestTriggerBeforeSubscribed(t *testing.T) {
+	s := newScriptServer(t)
+	buf := &syncBuffer{}
+	c := connect(t, s, Options{Debug: true, Logger: debugLogger(buf)})
+	if err := c.Trigger("private-a", "client-x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "before subscription succeeded") {
+		t.Errorf("log = %s", got)
 	}
 }
 

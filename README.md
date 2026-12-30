@@ -84,6 +84,11 @@ or `ErrClientEventChannel` before contacting the server, so you don't get the
 cryptic `Unsupported event received on socket` error.
 It also returns `ErrSendQueueFull` if the outbound queue cannot accept the
 event immediately.
+Pusher may reject client events sent before the subscription succeeded; with
+`Debug` enabled the client logs when that happens.
+
+Channel names are limited to 164 characters of `A-Za-z0-9_-=@,.;`; subscribing
+to anything else returns `ErrInvalidChannelName`.
 
 ```go
 // bad: public channel + no "client-" prefix

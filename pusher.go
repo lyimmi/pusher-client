@@ -15,6 +15,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ const (
 	sendQueueCapacity     = 32
 	callbackQueueCapacity = 64
 )
+
+var validChannelName = regexp.MustCompile(`^[A-Za-z0-9_\-=@,.;]{1,164}$`)
 
 // ConnectionState describes the lifecycle state of a Client.
 type ConnectionState int
@@ -750,6 +753,9 @@ func (c *Client) sendLocked(ev Event) error {
 }
 
 func subscribe[T any](c *Client, channelName string, decode MemberDecoder[T]) (*Channel[T], error) {
+	if !validChannelName.MatchString(channelName) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidChannelName, channelName)
+	}
 	c.mu.Lock()
 	if c.state == StateClosed {
 		c.mu.Unlock()
@@ -984,9 +990,15 @@ func (c *Client) Trigger(channelName, event string, data any) error {
 
 	c.mu.RLock()
 	state := c.state
+	ch := c.channels[channelName]
 	c.mu.RUnlock()
 	if state != StateConnected {
 		return ErrNotConnected
+	}
+	if ch == nil || !ch.IsSubscribed() {
+		c.debug("triggering client event before subscription succeeded, Pusher may reject it",
+			slog.String("channel", channelName),
+			slog.String("event", event))
 	}
 	payload, err := json.Marshal(data)
 	if err != nil {

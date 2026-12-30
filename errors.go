@@ -41,6 +41,10 @@ var (
 	// The Pusher protocol does not support client events on encrypted channels.
 	ErrClientEventEncrypted = errors.New("pusher: client events are not supported on encrypted channels")
 
+	// ErrInvalidChannelName is returned when subscribing with a name that is
+	// longer than 164 characters or contains characters Pusher does not allow.
+	ErrInvalidChannelName = errors.New("pusher: invalid channel name")
+
 	// ErrEncryptionKeyMissing is returned when subscribing to an encrypted channel but the configured Authorizer did not
 	// supply a shared secret (it must implement EncryptedAuthorizer).
 	ErrEncryptionKeyMissing = errors.New("pusher: no shared secret for encrypted channel; authorizer must implement EncryptedAuthorizer")
