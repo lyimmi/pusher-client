@@ -81,6 +81,8 @@ type Client struct {
 
 	user *User
 
+	watchlist Watchlist
+
 	// connCancel stops the writeLoop/keepAlive goroutines bound to the current
 	// connection. It is replaced on every (re)connect.
 	connCancel context.CancelFunc
@@ -567,6 +569,10 @@ func (c *Client) routeEvent(ev Event) {
 		return
 	}
 	if ev.Event == eventSignInSuccess && !c.handleSignInSuccess(ev) {
+		return
+	}
+	if ev.Event == eventWatchlist {
+		c.handleWatchlist(ev)
 		return
 	}
 

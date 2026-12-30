@@ -142,6 +142,16 @@ user data needs a non-empty string `id`, and user authentication must be enabled
 for the app. After `pusher:signin_success` (bind it on the client),
 `client.User().ID()` and `Data()` are set.
 
+### Watchlist events
+
+Add a `watchlist` of user IDs to the user data to learn when those users come
+online or go offline (watchlist events must be enabled for the app):
+
+```go
+client.Watchlist().Bind("online", func(ev pusher.WatchlistEvent) { /* ev.UserIDs */ })
+client.Watchlist().Bind("offline", func(ev pusher.WatchlistEvent) { /* ev.UserIDs */ })
+```
+
 ## Configuration from `.env`
 
 Configure the client from a `.env` file (or the process environment) instead of

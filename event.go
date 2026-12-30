@@ -26,6 +26,8 @@ const (
 	eventSignIn        = "pusher:signin"
 	eventSignInSuccess = "pusher:signin_success"
 	eventSignInError   = "pusher:signin_error"
+
+	eventWatchlist = "pusher_internal:watchlist_events"
 )
 
 // publicEventNames maps internal events to the public names applications see.
