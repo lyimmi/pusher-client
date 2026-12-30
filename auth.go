@@ -71,6 +71,21 @@ func (f EncryptedAuthorizerFunc) AuthorizeEncrypted(socketID, channelName string
 	return f(socketID, channelName)
 }
 
+// UserAuthenticator signs a user in, for Client.SignIn.
+type UserAuthenticator interface {
+	// AuthenticateUser returns the auth token and the signed JSON user_data,
+	// which must contain a non-empty string "id".
+	AuthenticateUser(socketID string) (auth string, userData string, err error)
+}
+
+// UserAuthenticatorFunc adapts a function into a UserAuthenticator.
+type UserAuthenticatorFunc func(socketID string) (auth string, userData string, err error)
+
+// AuthenticateUser calls f.
+func (f UserAuthenticatorFunc) AuthenticateUser(socketID string) (string, string, error) {
+	return f(socketID)
+}
+
 // PresenceMemberData is the channel_data payload for a presence channel
 // subscription. UserID is required; UserInfo is arbitrary JSON-serialisable
 // metadata about the member.
@@ -95,6 +110,10 @@ type SecretAuthorizer struct {
 	// Presence optionally supplies the member data for presence- channels. When
 	// nil, the socket ID is used as the user_id.
 	Presence func(channelName string) (PresenceMemberData, error)
+
+	// User supplies the value that AuthenticateUser JSON encodes as user_data.
+	// It must have a non-empty string "id". Required for Client.SignIn.
+	User func() (any, error)
 
 	// EncryptionMasterKey is the 32-byte app master encryption key used to
 	// derive per-channel shared secrets for "private-encrypted-" channels. It
@@ -130,11 +149,47 @@ func (a *SecretAuthorizer) Authorize(socketID, channelName string) (string, stri
 		stringToSign += ":" + channelData
 	}
 
-	mac := hmac.New(sha256.New, []byte(a.Secret))
-	mac.Write([]byte(stringToSign))
-	signature := hex.EncodeToString(mac.Sum(nil))
+	return a.sign(stringToSign), channelData, nil
+}
 
-	return a.Key + ":" + signature, channelData, nil
+// AuthenticateUser implements the UserAuthenticator interface.
+func (a *SecretAuthorizer) AuthenticateUser(socketID string) (string, string, error) {
+	if a.Key == "" || a.Secret == "" || a.User == nil {
+		return "", "", errors.New("pusher: SecretAuthorizer requires Key, Secret and User to sign in")
+	}
+	user, err := a.User()
+	if err != nil {
+		return "", "", err
+	}
+	b, err := json.Marshal(user)
+	if err != nil {
+		return "", "", err
+	}
+	userData := string(b)
+	if _, err := userID(userData); err != nil {
+		return "", "", err
+	}
+	return a.sign(socketID + "::user::" + userData), userData, nil
+}
+
+// userID returns the non-empty string "id" of a user_data JSON object.
+func userID(userData string) (string, error) {
+	var user map[string]any
+	if err := json.Unmarshal([]byte(userData), &user); err != nil {
+		return "", fmt.Errorf("pusher: invalid user_data: %w", err)
+	}
+	id, _ := user["id"].(string)
+	if id == "" {
+		return "", errors.New(`pusher: user_data requires a non-empty string "id"`)
+	}
+	return id, nil
+}
+
+// sign returns "<key>:<hex HMAC-SHA256 of s>".
+func (a *SecretAuthorizer) sign(s string) string {
+	mac := hmac.New(sha256.New, []byte(a.Secret))
+	mac.Write([]byte(s))
+	return a.Key + ":" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // AuthorizeEncrypted generates authorization and derives a per-channel secret for encrypted channels.
@@ -228,6 +283,26 @@ func (a *EndpointAuthorizer) authorize(socketID, channelName string) (string, st
 	}
 
 	return parsed.Auth, decodeChannelData(parsed.ChannelData), sharedSecret, nil
+}
+
+// AuthenticateUser implements the UserAuthenticator interface. The endpoint
+// receives socket_id and answers {"auth": "...", "user_data": "<JSON string>"}.
+func (a *EndpointAuthorizer) AuthenticateUser(socketID string) (string, string, error) {
+	data, err := a.post(map[string]string{"socket_id": socketID})
+	if err != nil {
+		return "", "", err
+	}
+	var parsed struct {
+		Auth     string `json:"auth"`
+		UserData string `json:"user_data"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return "", "", fmt.Errorf("pusher: invalid user auth response: %w", err)
+	}
+	if parsed.Auth == "" || parsed.UserData == "" {
+		return "", "", fmt.Errorf("pusher: user auth response missing \"auth\" or \"user_data\": %s", strings.TrimSpace(string(data)))
+	}
+	return parsed.Auth, parsed.UserData, nil
 }
 
 // post sends fields, together with the configured params and headers, to the
