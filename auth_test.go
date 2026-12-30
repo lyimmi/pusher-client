@@ -218,9 +218,9 @@ func TestPresenceSubscribeForwardsChannelData(t *testing.T) {
 	defer authSrv.Close()
 
 	client := New("APP_KEY", Options{
-		Host:   server.host(),
-		Secure: false,
-		Auth:   &EndpointAuthorizer{Endpoint: authSrv.URL},
+		Host:     server.host(),
+		Insecure: true,
+		Auth:     &EndpointAuthorizer{Endpoint: authSrv.URL},
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

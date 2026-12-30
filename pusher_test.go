@@ -94,8 +94,8 @@ func TestConnectAndSubscribe(t *testing.T) {
 	server := newMockServer(t)
 
 	client := New("test-key", Options{
-		Host:   server.host(),
-		Secure: false,
+		Host:     server.host(),
+		Insecure: true,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -148,7 +148,7 @@ func TestConnectAndSubscribe(t *testing.T) {
 
 func TestPrivateChannelRequiresAuth(t *testing.T) {
 	server := newMockServer(t)
-	client := New("test-key", Options{Host: server.host(), Secure: false})
+	client := New("test-key", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -175,9 +175,17 @@ func TestChannelTypeFor(t *testing.T) {
 	}
 }
 
+func TestTLSByDefault(t *testing.T) {
+	for _, o := range []Options{{}, {Cluster: "eu"}, {Host: "example.test"}, {Port: 6001}} {
+		u, err := New("k", o).opts.wsURL("k")
+		if err != nil || !strings.HasPrefix(u, "wss://") {
+			t.Errorf("%+v: url=%q err=%v", o, u, err)
+		}
+	}
+}
+
 func TestWSURL(t *testing.T) {
 	opts := Options{Cluster: "eu"}.withDefaults()
-	opts.Secure = true
 	url, err := opts.wsURL("app123")
 	if err != nil {
 		t.Fatal(err)

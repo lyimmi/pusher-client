@@ -34,7 +34,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		opts = pusher.Options{Secure: true, AutoReconnect: true, EncryptionMasterKey: key}
+		opts = pusher.Options{AutoReconnect: true, EncryptionMasterKey: key}
 	}
 
 	key := opts.EncryptionMasterKey

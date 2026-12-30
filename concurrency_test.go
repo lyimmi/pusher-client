@@ -12,7 +12,7 @@ import (
 // or panic (e.g. "send on closed channel"). Run with -race for full value.
 func TestConcurrentReadWriteAndClose(t *testing.T) {
 	server := newMockServer(t)
-	client := New("k", Options{Host: server.host(), Secure: false})
+	client := New("k", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -83,7 +83,7 @@ func TestConcurrentReadDuringDisconnectReconnect(t *testing.T) {
 
 	client := New("k", Options{
 		Host:              server.host(),
-		Secure:            false,
+		Insecure:          true,
 		AutoReconnect:     false,
 		ReconnectInterval: 10 * time.Millisecond,
 	})

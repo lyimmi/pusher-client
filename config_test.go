@@ -61,8 +61,8 @@ PUSHER_AUTH_ENDPOINT=https://example.com/pusher/auth
 	if opts.Cluster != "eu" {
 		t.Errorf("cluster = %q, want eu", opts.Cluster)
 	}
-	if opts.Secure {
-		t.Error("Secure = true, want false")
+	if !opts.Insecure {
+		t.Error("Insecure = false, want true")
 	}
 	if opts.Port != 6001 {
 		t.Errorf("port = %d, want 6001", opts.Port)
@@ -143,8 +143,8 @@ func TestLoadConfigFromProcessEnv(t *testing.T) {
 	if opts.Cluster != "ap1" {
 		t.Errorf("cluster = %q", opts.Cluster)
 	}
-	if !opts.Secure {
-		t.Error("Secure should default to true")
+	if opts.Insecure {
+		t.Error("Insecure should default to false")
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 
 func TestTriggerRejectsNonClientEvent(t *testing.T) {
 	server := newMockServer(t)
-	client := New("k", Options{Host: server.host(), Secure: false})
+	client := New("k", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -27,7 +27,7 @@ func TestTriggerRejectsNonClientEvent(t *testing.T) {
 
 func TestTriggerRejectsPublicChannel(t *testing.T) {
 	server := newMockServer(t)
-	client := New("k", Options{Host: server.host(), Secure: false})
+	client := New("k", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -45,7 +45,7 @@ func TestTriggerRejectsPublicChannel(t *testing.T) {
 
 func TestTriggerValidClientEventSends(t *testing.T) {
 	server := newMockServer(t)
-	client := New("k", Options{Host: server.host(), Secure: false})
+	client := New("k", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

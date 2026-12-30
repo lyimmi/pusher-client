@@ -168,8 +168,8 @@ func (s *presenceServer) handle(w http.ResponseWriter, r *http.Request) {
 func presenceClient(t *testing.T, host string) *Client {
 	t.Helper()
 	return New("APP_KEY", Options{
-		Host:   host,
-		Secure: false,
+		Host:     host,
+		Insecure: true,
 		Auth: &SecretAuthorizer{
 			Key:    "APP_KEY",
 			Secret: "secret",
@@ -572,7 +572,7 @@ func TestFatalCloseDisablesReconnect(t *testing.T) {
 	)
 	client := New("k", Options{
 		Host:              strings.TrimPrefix(srv.URL, "http://"),
-		Secure:            false,
+		Insecure:          true,
 		AutoReconnect:     true,
 		ReconnectInterval: 10 * time.Millisecond,
 	})

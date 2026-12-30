@@ -24,7 +24,7 @@ func TestCloseCancelsPendingDial(t *testing.T) {
 	}
 	client := New("key", Options{
 		Host:        host + ":" + port,
-		Secure:      false,
+		Insecure:    true,
 		DialTimeout: 10 * time.Second,
 	})
 	connectResult := make(chan error, 1)
@@ -61,7 +61,7 @@ func TestCloseCancelsPendingDial(t *testing.T) {
 
 func TestShutdownFromEventCallback(t *testing.T) {
 	server := newMockServer(t)
-	client := New("key", Options{Host: server.host(), Secure: false})
+	client := New("key", Options{Host: server.host(), Insecure: true})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := client.Connect(ctx); err != nil {

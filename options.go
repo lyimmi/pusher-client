@@ -29,8 +29,8 @@ type Options struct {
 	// Host overrides the WebSocket host. When empty it is derived from Cluster.
 	Host string
 
-	// Secure determines whether to use wss (true) or ws (false). Defaults to true.
-	Secure bool
+	// Insecure selects plain ws instead of wss. The zero value uses TLS.
+	Insecure bool
 
 	// Port overrides the default port (443 for secure, 80 otherwise).
 	Port int
@@ -133,7 +133,7 @@ func (o Options) wsURL(key string) (string, error) {
 	}
 
 	scheme := "wss"
-	if !o.Secure {
+	if o.Insecure {
 		scheme = "ws"
 	}
 

@@ -125,9 +125,9 @@ func TestSubscribeEncryptedDecryptsEvent(t *testing.T) {
 	})
 
 	client := New("test-key", Options{
-		Host:   server.host(),
-		Secure: false,
-		Auth:   auth,
+		Host:     server.host(),
+		Insecure: true,
+		Auth:     auth,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -220,7 +220,7 @@ func TestSubscribeEncryptedWithoutKeyFails(t *testing.T) {
 	auth := AuthorizerFunc(func(socketID, ch string) (string, string, error) {
 		return "key:sig", "", nil
 	})
-	client := New("test-key", Options{Host: server.host(), Secure: false, Auth: auth})
+	client := New("test-key", Options{Host: server.host(), Insecure: true, Auth: auth})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -236,7 +236,7 @@ func TestSubscribeEncryptedWithoutKeyFails(t *testing.T) {
 
 func TestTriggerRejectedOnEncryptedChannel(t *testing.T) {
 	server := newMockServer(t)
-	client := New("test-key", Options{Host: server.host(), Secure: false})
+	client := New("test-key", Options{Host: server.host(), Insecure: true})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

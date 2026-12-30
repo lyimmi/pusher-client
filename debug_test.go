@@ -37,10 +37,10 @@ func TestDebugLoggingEmitsWhenEnabled(t *testing.T) {
 	buf := &syncBuffer{}
 
 	client := New("k", Options{
-		Host:   server.host(),
-		Secure: false,
-		Debug:  true,
-		Logger: debugLogger(buf),
+		Host:     server.host(),
+		Insecure: true,
+		Debug:    true,
+		Logger:   debugLogger(buf),
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -80,10 +80,10 @@ func TestDebugLoggingSilentWhenDisabled(t *testing.T) {
 	buf := &syncBuffer{}
 
 	client := New("k", Options{
-		Host:   server.host(),
-		Secure: false,
-		Debug:  false, // disabled
-		Logger: debugLogger(buf),
+		Host:     server.host(),
+		Insecure: true,
+		Debug:    false, // disabled
+		Logger:   debugLogger(buf),
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -121,10 +121,10 @@ func TestDebugLoggingTriggerVisible(t *testing.T) {
 	buf := &syncBuffer{}
 
 	client := New("k", Options{
-		Host:   server.host(),
-		Secure: false,
-		Debug:  true,
-		Logger: debugLogger(buf),
+		Host:     server.host(),
+		Insecure: true,
+		Debug:    true,
+		Logger:   debugLogger(buf),
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -49,7 +49,7 @@ func main() {
 		if *key == "" {
 			log.Fatalf("config: %v (provide -key or set PUSHER_APP_KEY)", err)
 		}
-		opts = pusher.Options{Secure: true, AutoReconnect: true}
+		opts = pusher.Options{AutoReconnect: true}
 	}
 
 	// CLI flags take precedence over .env values when provided.

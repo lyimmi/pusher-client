@@ -117,7 +117,7 @@ func TestReconnectAfterDrop(t *testing.T) {
 
 	client := New("k", Options{
 		Host:              server.host(),
-		Secure:            false,
+		Insecure:          true,
 		AutoReconnect:     true,
 		ReconnectInterval: 20 * time.Millisecond,
 	})
@@ -162,7 +162,7 @@ func TestDeadConnectionDetectedByReadDeadline(t *testing.T) {
 
 	client := New("k", Options{
 		Host:              server.host(),
-		Secure:            false,
+		Insecure:          true,
 		AutoReconnect:     true,
 		ActivityTimeout:   200 * time.Millisecond,
 		PongTimeout:       150 * time.Millisecond,
@@ -189,7 +189,7 @@ func TestNoGoroutineLeakAcrossReconnects(t *testing.T) {
 
 	client := New("k", Options{
 		Host:              server.host(),
-		Secure:            false,
+		Insecure:          true,
 		AutoReconnect:     true,
 		ReconnectInterval: 10 * time.Millisecond,
 	})
@@ -232,7 +232,7 @@ func TestIdleConnectionStaysAliveViaKeepalive(t *testing.T) {
 
 	client := New("k", Options{
 		Host:            server.host(),
-		Secure:          false,
+		Insecure:        true,
 		AutoReconnect:   true,
 		ActivityTimeout: 120 * time.Millisecond,
 		PongTimeout:     80 * time.Millisecond, // readTimeout ≈ 200ms

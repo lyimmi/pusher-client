@@ -26,7 +26,6 @@ import (
 func main() {
 	client := pusher.New("your-app-key", pusher.Options{ 
 		Cluster:       "mt1",
-		Secure:        true,
 		AutoReconnect: true,
 	})
 
@@ -159,7 +158,7 @@ client, err := pusher.NewFromEnv()
 | `PUSHER_your-app-key`                | app key                       | **required**                       |
 | `PUSHER_CLUSTER`                | `Cluster`                     |                                    |
 | `PUSHER_HOST`                   | `Host`                        | overrides cluster                  |
-| `PUSHER_SECURE`                 | `Secure`                      | bool, defaults to `true`           |
+| `PUSHER_SECURE`                 | `Insecure` (inverted)         | bool, defaults to `true`           |
 | `PUSHER_PORT`                   | `Port`                        | int                                |
 | `PUSHER_DIAL_TIMEOUT`           | `DialTimeout`                 | duration (e.g. `5s`)               |
 | `PUSHER_ACTIVITY_TIMEOUT`       | `ActivityTimeout`             | duration (e.g. `55s`)              |
@@ -286,7 +285,7 @@ real Soketi/Pusher server, no HTTP endpoint required):
 
 ```go
 client := pusher.New("your-app-key", pusher.Options{ 
-	Host: "127.0.0.1", Port: 6001, Secure: false,
+	Host: "127.0.0.1", Port: 6001, Insecure: true,
 	Auth: &pusher.SecretAuthorizer{
 		Key:    "your-app-key",
 		Secret: "APP_SECRET", // your Soketi/Pusher app secret
@@ -340,7 +339,7 @@ The shared secret can be supplied two ways the client tries them in order:
 
   ```go
   client := pusher.New("your-app-key", pusher.Options{ 
-	Host: "127.0.0.1", Port: 6001, Secure: false,
+	Host: "127.0.0.1", Port: 6001, Insecure: true,
 	Auth:                &pusher.SecretAuthorizer{Key: "your-app-key", Secret: "APP_SECRET"},
 	EncryptionMasterKey: masterKey, // 32 raw bytes, app-wide
   })
@@ -371,7 +370,7 @@ your host/port and authenticate against a Laravel `/broadcasting/auth` endpoint.
 client := pusher.New("your-app-key", pusher.Options{ 
 	Host:          "127.0.0.1", // your Soketi host
 	Port:          6001,         // Soketi default
-	Secure:        false,        // ws:// in local dev, wss:// in prod
+	Insecure:      true,         // ws:// in local dev; leave unset for wss://
 	AutoReconnect: true,
 	Auth: &pusher.EndpointAuthorizer{
 		// Laravel's broadcasting auth route.
@@ -417,7 +416,7 @@ Notes for Laravel:
 | ---------------------- | -------------------- | --------------------------------------------- |
 | `Cluster`              | `mt1`                | Pusher cluster (ignored when `Host` is set)   |
 | `Host`                 | derived from cluster | Override the WebSocket host                   |
-| `Secure`               | `true`               | Use `wss` (true) or `ws` (false)              |
+| `Insecure`             | `false`              | Use `ws` instead of `wss`                     |
 | `Port`                 | 443 / 80             | Override the port                             |
 | `ActivityTimeout`      | `55s`                | Inactivity period before sending a ping       |
 | `PongTimeout`          | `30s`                | Grace period for a pong before reconnecting   |
@@ -455,4 +454,3 @@ go run ./example \
 ## License
 
 MIT
-

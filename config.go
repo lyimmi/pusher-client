@@ -73,7 +73,6 @@ func LoadConfig(envPaths ...string) (key string, opts Options, err error) {
 	opts = Options{
 		Cluster:       os.Getenv(EnvCluster),
 		Host:          os.Getenv(EnvHost),
-		Secure:        true,
 		ClientName:    os.Getenv(EnvClientName),
 		ClientVersion: os.Getenv(EnvClientVersion),
 	}
@@ -128,7 +127,7 @@ func LoadConfig(envPaths ...string) (key string, opts Options, err error) {
 		if perr != nil {
 			return "", Options{}, fmt.Errorf("pusher: invalid %s: %w", EnvSecure, perr)
 		}
-		opts.Secure = b
+		opts.Insecure = !b
 	}
 
 	if v, ok := os.LookupEnv(EnvEncryptionMasterKey); ok {

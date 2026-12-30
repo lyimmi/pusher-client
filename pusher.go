@@ -117,10 +117,6 @@ type Client struct {
 
 // New creates a Client for the given application key and options.
 func New(key string, opts Options) *Client {
-	// Secure defaults to true unless explicitly disabled.
-	if opts.Host == "" && !opts.Secure && opts.Port == 0 && opts.Cluster == "" {
-		opts.Secure = true
-	}
 	opts = opts.withDefaults()
 
 	logger := opts.Logger
@@ -297,7 +293,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.debug("connect requested",
 		slog.String("host", c.opts.Host),
 		slog.String("cluster", c.opts.Cluster),
-		slog.Bool("secure", c.opts.Secure))
+		slog.Bool("secure", !c.opts.Insecure))
 
 	dialCtx, dialCancel := context.WithTimeout(clientCtx, c.opts.DialTimeout)
 	defer dialCancel()
