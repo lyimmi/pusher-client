@@ -527,7 +527,8 @@ func (c *Client) routeEvent(ev Event) {
 			case eventSubscriptionSucceeded:
 				ch.setSubscribed(true)
 				ch.handleSubscriptionSucceeded(ev.Data)
-			case eventSubscriptionError:
+			case eventSubscriptionError, eventPublicSubscriptionError:
+				ch.setSubscribed(false)
 				c.reportError(parsePusherError(ev.Data))
 			case eventMemberAdded:
 				ch.handleMemberAdded(ev.Data)
@@ -692,6 +693,11 @@ func (c *Client) sendOn(conn *websocket.Conn, ev Event) {
 func (c *Client) send(ev Event) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.sendLocked(ev)
+}
+
+// sendLocked queues a frame; the caller must hold c.mu.
+func (c *Client) sendLocked(ev Event) error {
 	if c.sendCh == nil || c.closing || c.state != StateConnected {
 		return ErrNotConnected
 	}
@@ -766,6 +772,19 @@ func (c *Client) SubscribeEncrypted(name string) (*Channel[struct{}], error) {
 }
 
 func (c *Client) sendSubscribe(ch channelCore) error {
+	if !ch.beginSubscribe() {
+		return nil
+	}
+	socketID := c.SocketID()
+	err := c.writeSubscribe(ch, socketID)
+	// After a reconnect the pending mark belongs to the newer attempt.
+	if err != nil && socketID == c.SocketID() {
+		ch.endSubscribe()
+	}
+	return err
+}
+
+func (c *Client) writeSubscribe(ch channelCore, socketID string) error {
 	channelName := ch.ChannelName()
 	channelType := ch.channelType()
 	data := map[string]string{"channel": channelName}
@@ -775,7 +794,7 @@ func (c *Client) sendSubscribe(ch channelCore) error {
 			return ErrAuthRequired
 		}
 		c.debug("authorizing channel", slog.String("channel", channelName))
-		auth, channelData, sharedSecret, err := c.authorize(c.SocketID(), channelName)
+		auth, channelData, sharedSecret, err := c.authorize(socketID, channelName)
 		if err != nil {
 			c.debug("authorization failed",
 				slog.String("channel", channelName),
@@ -798,9 +817,17 @@ func (c *Client) sendSubscribe(ch channelCore) error {
 		}
 	}
 
-	c.debug("subscribing", slog.String("channel", channelName))
 	payload, _ := json.Marshal(data)
-	return c.send(Event{Event: eventSubscribe, Data: payload})
+
+	// Held so that Unsubscribe cannot run between the check and the send.
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	// Unsubscribed or reconnected while authorizing: this request is stale.
+	if c.channels[channelName] != ch || c.socketID != socketID {
+		return nil
+	}
+	c.debug("subscribing", slog.String("channel", channelName))
+	return c.sendLocked(Event{Event: eventSubscribe, Data: payload})
 }
 
 func (c *Client) authorize(socketID, channelName string) (auth string, channelData string, sharedSecret []byte, err error) {
@@ -899,10 +926,19 @@ func (c *Client) resubscribeAll() {
 	}
 	c.mu.RUnlock()
 	for _, ch := range chans {
-		ch.setSubscribed(false)
 		if err := c.sendSubscribe(ch); err != nil {
 			c.reportError(err)
 		}
+	}
+}
+
+// resetSubscriptions forgets subscribed and pending state, which does not
+// survive the connection.
+func (c *Client) resetSubscriptions() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, ch := range c.channels {
+		ch.setSubscribed(false)
 	}
 }
 
@@ -938,6 +974,7 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {
 		_ = conn.Close()
 	}
 
+	c.resetSubscriptions()
 	c.setState(StateDisconnected)
 	if cause != nil && !closing {
 		c.reportError(cause)
@@ -1124,6 +1161,7 @@ func (c *Client) disconnect(permanent bool) error {
 	}
 	c.mu.Unlock()
 
+	c.resetSubscriptions()
 	c.setState(StateDisconnected)
 	c.mu.Lock()
 	c.closing = false

@@ -47,6 +47,8 @@ type channelCore interface {
 	ChannelHandle
 	channelType() ChannelType
 	setSubscribed(bool)
+	beginSubscribe() bool
+	endSubscribe()
 	dispatch(Event)
 	handleSubscriptionSucceeded([]byte)
 	handleMemberAdded([]byte)
@@ -71,6 +73,7 @@ type Channel[T any] struct {
 	mu         sync.RWMutex
 	handlers   map[string][]*eventHandlerBinding
 	subscribed bool
+	pending    bool // subscription sent or being authorized, not yet acknowledged
 
 	// Presence-only state.
 	members       *Members[T]
@@ -146,6 +149,25 @@ func (c *Channel[T]) dispatch(ev Event) {
 func (c *Channel[T]) setSubscribed(v bool) {
 	c.mu.Lock()
 	c.subscribed = v
+	c.pending = false
+	c.mu.Unlock()
+}
+
+// beginSubscribe marks the channel as pending. It returns false when the
+// channel is already subscribed or pending.
+func (c *Channel[T]) beginSubscribe() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.subscribed || c.pending {
+		return false
+	}
+	c.pending = true
+	return true
+}
+
+func (c *Channel[T]) endSubscribe() {
+	c.mu.Lock()
+	c.pending = false
 	c.mu.Unlock()
 }
 

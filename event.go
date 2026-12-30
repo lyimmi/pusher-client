@@ -14,6 +14,8 @@ const (
 	eventSubscriptionError     = "pusher_internal:subscription_error"
 	eventMemberAdded           = "pusher_internal:member_added"
 	eventMemberRemoved         = "pusher_internal:member_removed"
+
+	eventPublicSubscriptionError = "pusher:subscription_error"
 )
 
 // clientEventPrefix is the reserved prefix for client-originated events.
