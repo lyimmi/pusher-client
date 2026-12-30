@@ -120,6 +120,28 @@ With `AutoReconnect`, Pusher close codes decide what happens: `4000`–`4099`
 never reconnect, `4100`–`4199` wait at least a second, `4200`–`4299` reconnect
 immediately, anything else uses exponential backoff.
 
+## User authentication
+
+Set `Options.UserAuth` and call `SignIn` to identify the connection as a user
+and receive events sent to that user. It can be called before `Connect`, and the
+client signs in again after every reconnect.
+
+```go
+client := pusher.New(key, pusher.Options{
+	// The endpoint receives socket_id and returns
+	// {"auth": "...", "user_data": "{\"id\":\"42\"}"}.
+	UserAuth: &pusher.EndpointAuthorizer{Endpoint: "https://your-app.test/pusher/user-auth"},
+})
+client.User().Bind("new-message", func(ev pusher.Event) { /* ... */ })
+client.User().Bind("pusher:signin_error", func(ev pusher.Event) { /* ... */ })
+err := client.SignIn()
+```
+
+`SecretAuthorizer` with a `User` callback works too (development only). The
+user data needs a non-empty string `id`, and user authentication must be enabled
+for the app. After `pusher:signin_success` (bind it on the client),
+`client.User().ID()` and `Data()` are set.
+
 ## Configuration from `.env`
 
 Configure the client from a `.env` file (or the process environment) instead of

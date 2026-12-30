@@ -23,6 +23,9 @@ var (
 	// ErrAuthRequired is returned when subscribing to a private or presence channel without an Authorizer configured.
 	ErrAuthRequired = errors.New("pusher: authorizer required for private/presence channels")
 
+	// ErrUserAuthRequired is returned by SignIn without Options.UserAuth.
+	ErrUserAuthRequired = errors.New("pusher: UserAuth required to sign in")
+
 	// ErrPresenceMemberMissing indicates that a presence channel subscription is missing the memberID.
 	ErrPresenceMemberMissing = errors.New("pusher: presence channel subscription missing the memberID")
 

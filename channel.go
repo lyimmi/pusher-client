@@ -339,6 +339,10 @@ func (c *Channel[T]) handleSubscriptionSucceeded(data []byte) {
 	c.mu.RLock()
 	me := c.myID
 	c.mu.RUnlock()
+	// Without channel_data the server identifies us as the signed-in user.
+	if me == "" && c.client != nil && c.client.user != nil {
+		me = c.client.user.ID()
+	}
 	members, err := parsePresenceMembers(data, c.decode)
 	if err != nil && c.client != nil {
 		c.client.reportError(err)

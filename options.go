@@ -73,6 +73,9 @@ type Options struct {
 	// when only public channels are used.
 	Auth Authorizer
 
+	// UserAuth authenticates the user for Client.SignIn.
+	UserAuth UserAuthenticator
+
 	// EncryptionMasterKey is the app-wide 32-byte master encryption key used to
 	// derive per-channel shared secrets for "private-encrypted-" channels as
 	// SHA256(channelName || EncryptionMasterKey), matching the Pusher server

@@ -79,6 +79,8 @@ type Client struct {
 	socketID string
 	channels map[string]channelCore
 
+	user *User
+
 	// connCancel stops the writeLoop/keepAlive goroutines bound to the current
 	// connection. It is replaced on every (re)connect.
 	connCancel context.CancelFunc
@@ -149,6 +151,7 @@ func New(key string, opts Options) *Client {
 		callbackCancel:  callbackCancel,
 		callbackDone:    make(chan struct{}),
 	}
+	c.user = newUser(c)
 	return c
 }
 
@@ -436,6 +439,12 @@ func (c *Client) dial(ctx context.Context) error {
 	go c.keepAlive(connCtx, conn)
 
 	// Re-subscribe to any channels that existed before a reconnect.
+	// Sign in first: presence subscriptions may rely on the user.
+	if c.user.isWanted() {
+		if err := c.sendSignIn(); err != nil {
+			c.reportError(err)
+		}
+	}
 	c.resubscribeAll()
 
 	return nil
@@ -553,6 +562,14 @@ func (c *Client) readLoop(conn *websocket.Conn, established chan error) {
 }
 
 func (c *Client) routeEvent(ev Event) {
+	if strings.HasPrefix(ev.Channel, serverToUserPrefix) {
+		c.handleUserEvent(ev)
+		return
+	}
+	if ev.Event == eventSignInSuccess && !c.handleSignInSuccess(ev) {
+		return
+	}
+
 	var ch channelCore
 	if ev.Channel != "" {
 		c.mu.RLock()
@@ -897,7 +914,7 @@ func (c *Client) authorizeSubscribe(ch channelCore, socketID string, data map[st
 	}
 	return func() {
 		// Remember our own user_id so presence "me" can be resolved.
-		if channelType == PresenceChannel && channelData != "" {
+		if channelType == PresenceChannel {
 			ch.setMyID(userIDFromChannelData(channelData))
 		}
 		if channelType == EncryptedChannel {
@@ -909,6 +926,11 @@ func (c *Client) authorizeSubscribe(ch channelCore, socketID string, data map[st
 // emitSubscriptionError delivers the pusher:subscription_error event for a
 // failed authorization.
 func (c *Client) emitSubscriptionError(ch channelCore, cause error) {
+	c.deliver(ch, authErrorEvent(eventPublicSubscriptionError, ch.ChannelName(), cause), true)
+}
+
+// authErrorEvent builds the event reporting a failed authorization.
+func authErrorEvent(name, channel string, cause error) Event {
 	payload := struct {
 		Type   string `json:"type"`
 		Error  string `json:"error"`
@@ -920,7 +942,7 @@ func (c *Client) emitSubscriptionError(ch channelCore, cause error) {
 	object, _ := json.Marshal(payload)
 	// Double-encoded, like the data of server events.
 	data, _ := json.Marshal(string(object))
-	c.deliver(ch, Event{Event: eventPublicSubscriptionError, Channel: ch.ChannelName(), Data: data}, true)
+	return Event{Event: name, Channel: channel, Data: data}
 }
 
 func (c *Client) authorize(socketID, channelName string) (auth string, channelData string, sharedSecret []byte, err error) {
@@ -1050,6 +1072,7 @@ func (c *Client) resetSubscriptions() {
 	for _, ch := range c.channels {
 		ch.setSubscribed(false)
 	}
+	c.user.signedIn("", nil)
 }
 
 func (c *Client) handleDisconnect(conn *websocket.Conn, cause error) {

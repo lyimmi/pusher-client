@@ -22,6 +22,10 @@ const (
 	eventPublicMemberAdded           = "pusher:member_added"
 	eventPublicMemberRemoved         = "pusher:member_removed"
 	eventPublicSubscriptionCount     = "pusher:subscription_count"
+
+	eventSignIn        = "pusher:signin"
+	eventSignInSuccess = "pusher:signin_success"
+	eventSignInError   = "pusher:signin_error"
 )
 
 // publicEventNames maps internal events to the public names applications see.
