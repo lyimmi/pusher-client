@@ -3,6 +3,7 @@ package pusher
 import (
 	"bytes"
 	"crypto/sha256"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -130,6 +131,57 @@ func TestServerSubscriptionErrorAllowsRetry(t *testing.T) {
 	}
 	if ev := s.next(t); ev.Event != eventSubscribe {
 		t.Fatalf("frame = %s, want %s", ev.Event, eventSubscribe)
+	}
+}
+
+func TestPublicEvents(t *testing.T) {
+	s := newScriptServer(t)
+	c := connect(t, s, Options{Auth: AuthorizerFunc(func(string, string) (string, string, error) {
+		return "k:sig", `{"user_id":"1"}`, nil
+	})})
+
+	var chAll, clientAll []string
+	internal := 0
+	seen := make(chan struct{}, 10)
+	added := make(chan int, 1)
+	done := make(chan struct{})
+	// The client "*" handler runs last, so "done" closes after every append.
+	c.Bind("*", func(ev Event) {
+		clientAll = append(clientAll, ev.Event)
+		if ev.Event == "done" {
+			close(done)
+		}
+	})
+
+	ch, err := c.Subscribe("presence-r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.Bind("*", func(ev Event) { chAll = append(chAll, ev.Event) })
+	ch.Bind("pusher_internal:subscription_succeeded", func(Event) { internal++; seen <- struct{}{} })
+	ch.Bind("pusher:member_added", func(Event) { added <- ch.Members().Count() })
+	s.next(t)
+
+	s.send(t, "pusher_internal:subscription_succeeded", ch.Name, `{"presence":{"ids":["1"],"hash":{},"count":1}}`)
+	recv(t, seen)
+	s.send(t, "pusher_internal:member_added", ch.Name, `{"user_id":"2"}`)
+	if n := recv(t, added); n != 2 {
+		t.Errorf("count in member_added = %d, want 2", n)
+	}
+	s.send(t, "pusher_internal:member_removed", ch.Name, `{"user_id":"2"}`)
+	s.send(t, "pusher_internal:member_removed", ch.Name, `{"user_id":"9"}`)
+	s.send(t, "done", ch.Name, `{}`)
+	recv(t, done)
+
+	want := []string{"pusher:subscription_succeeded", "pusher:member_added", "pusher:member_removed", "done"}
+	if !slices.Equal(chAll, want) {
+		t.Errorf("channel * = %v, want %v", chAll, want)
+	}
+	if !slices.Equal(clientAll, want) {
+		t.Errorf("client * = %v, want %v", clientAll, want)
+	}
+	if internal != 1 {
+		t.Errorf("internal binding fired %d times", internal)
 	}
 }
 

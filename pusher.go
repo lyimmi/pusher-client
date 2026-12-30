@@ -518,44 +518,62 @@ func (c *Client) readLoop(conn *websocket.Conn, established chan error) {
 }
 
 func (c *Client) routeEvent(ev Event) {
+	var ch channelCore
 	if ev.Channel != "" {
 		c.mu.RLock()
-		ch := c.channels[ev.Channel]
+		ch = c.channels[ev.Channel]
 		c.mu.RUnlock()
-		if ch != nil {
-			switch ev.Event {
-			case eventSubscriptionSucceeded:
-				ch.setSubscribed(true)
-				ch.handleSubscriptionSucceeded(ev.Data)
-			case eventSubscriptionError, eventPublicSubscriptionError:
-				ch.setSubscribed(false)
-				c.reportError(parsePusherError(ev.Data))
-			case eventMemberAdded:
-				ch.handleMemberAdded(ev.Data)
-			case eventMemberRemoved:
-				ch.handleMemberRemoved(ev.Data)
-			default:
-				system := strings.HasPrefix(ev.Event, "pusher:") || strings.HasPrefix(ev.Event, "pusher_internal:")
-				if ch.channelType() == EncryptedChannel && !system {
-					decrypted, ok := c.decryptForChannel(ch, ev)
-					if !ok {
-						return
-					}
-					ev = decrypted
+	}
+
+	// publish is false when the public twin of an internal event must be held back.
+	publish := true
+	if ch != nil {
+		switch ev.Event {
+		case eventSubscriptionSucceeded:
+			ch.setSubscribed(true)
+			ch.handleSubscriptionSucceeded(ev.Data)
+		case eventSubscriptionError, eventPublicSubscriptionError:
+			ch.setSubscribed(false)
+			c.reportError(parsePusherError(ev.Data))
+		case eventMemberAdded:
+			publish = ch.handleMemberAdded(ev.Data)
+		case eventMemberRemoved:
+			publish = ch.handleMemberRemoved(ev.Data)
+		default:
+			system := strings.HasPrefix(ev.Event, "pusher:") || strings.HasPrefix(ev.Event, "pusher_internal:")
+			if ch.channelType() == EncryptedChannel && !system {
+				decrypted, ok := c.decryptForChannel(ch, ev)
+				if !ok {
+					return
 				}
+				ev = decrypted
 			}
-			ch.dispatch(ev)
 		}
 	}
 
+	// An internal event with a public twin reaches only the handlers bound to
+	// its exact name; "*" handlers see the public one.
+	public, hasTwin := publicEventNames[ev.Event]
+	c.deliver(ch, ev, !hasTwin)
+	if hasTwin && publish {
+		ev.Event = public
+		c.deliver(ch, ev, true)
+	}
+}
+
+// deliver sends an event to the channel handlers (ch may be nil) and then to
+// the global ones.
+func (c *Client) deliver(ch channelCore, ev Event, wildcard bool) {
+	if ch != nil {
+		ch.dispatch(ev, wildcard)
+	}
 	c.mu.RLock()
 	handlers := append([]*eventHandlerBinding(nil), c.globalHandlers[ev.Event]...)
-	all := append([]*eventHandlerBinding(nil), c.globalHandlers["*"]...)
+	if wildcard {
+		handlers = append(handlers, c.globalHandlers["*"]...)
+	}
 	c.mu.RUnlock()
 	for _, binding := range handlers {
-		c.enqueueCallback(func() { binding.handler(ev) })
-	}
-	for _, binding := range all {
 		c.enqueueCallback(func() { binding.handler(ev) })
 	}
 }

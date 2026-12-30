@@ -49,10 +49,10 @@ type channelCore interface {
 	setSubscribed(bool)
 	beginSubscribe() bool
 	endSubscribe()
-	dispatch(Event)
+	dispatch(ev Event, wildcard bool)
 	handleSubscriptionSucceeded([]byte)
-	handleMemberAdded([]byte)
-	handleMemberRemoved([]byte)
+	handleMemberAdded([]byte) bool
+	handleMemberRemoved([]byte) bool
 	setMyID(string)
 	setSharedSecret([]byte)
 	getSharedSecret() []byte
@@ -131,17 +131,17 @@ func (c *Channel[T]) IsSubscribed() bool {
 	return c.subscribed
 }
 
-// dispatch delivers an event to all handlers bound to its name.
-func (c *Channel[T]) dispatch(ev Event) {
+// dispatch delivers an event to the handlers bound to its name and, when
+// wildcard is set, to the "*" handlers.
+func (c *Channel[T]) dispatch(ev Event, wildcard bool) {
 	c.mu.RLock()
 	handlers := append([]*eventHandlerBinding(nil), c.handlers[ev.Event]...)
-	all := append([]*eventHandlerBinding(nil), c.handlers["*"]...)
+	if wildcard {
+		handlers = append(handlers, c.handlers["*"]...)
+	}
 	c.mu.RUnlock()
 
 	for _, binding := range handlers {
-		c.client.enqueueCallback(func() { binding.handler(ev) })
-	}
-	for _, binding := range all {
 		c.client.enqueueCallback(func() { binding.handler(ev) })
 	}
 }
@@ -292,17 +292,18 @@ func (c *Channel[T]) handleSubscriptionSucceeded(data []byte) {
 	c.members.reset(members, me)
 }
 
-// handleMemberAdded updates the member set and fires member-added handlers.
-func (c *Channel[T]) handleMemberAdded(data []byte) {
+// handleMemberAdded updates the member set and fires member-added handlers. It
+// reports whether a member was added.
+func (c *Channel[T]) handleMemberAdded(data []byte) bool {
 	if c.members == nil {
-		return
+		return false
 	}
 	member, err := parseMember(data, c.decode)
 	if err != nil && c.client != nil {
 		c.client.reportError(err)
 	}
 	if member.UserID == "" {
-		return
+		return false
 	}
 	c.members.add(member)
 
@@ -312,21 +313,23 @@ func (c *Channel[T]) handleMemberAdded(data []byte) {
 	for _, binding := range handlers {
 		c.client.enqueueCallback(func() { binding.handler(member) })
 	}
+	return true
 }
 
 // handleMemberRemoved updates the member set and fires member-removed handlers.
-func (c *Channel[T]) handleMemberRemoved(data []byte) {
+// It reports whether the member was known.
+func (c *Channel[T]) handleMemberRemoved(data []byte) bool {
 	if c.members == nil {
-		return
+		return false
 	}
 	member, err := parseMember(data, c.decode)
 	if err != nil && c.client != nil {
 		c.client.reportError(err)
 	}
 	if member.UserID == "" {
-		return
+		return false
 	}
-	c.members.remove(member.UserID)
+	known := c.members.remove(member.UserID)
 
 	c.mu.RLock()
 	handlers := append([]*memberHandlerBinding[T](nil), c.memberRemoved...)
@@ -334,4 +337,5 @@ func (c *Channel[T]) handleMemberRemoved(data []byte) {
 	for _, binding := range handlers {
 		c.client.enqueueCallback(func() { binding.handler(member) })
 	}
+	return known
 }

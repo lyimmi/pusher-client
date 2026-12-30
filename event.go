@@ -16,7 +16,18 @@ const (
 	eventMemberRemoved         = "pusher_internal:member_removed"
 
 	eventPublicSubscriptionError = "pusher:subscription_error"
+
+	eventPublicSubscriptionSucceeded = "pusher:subscription_succeeded"
+	eventPublicMemberAdded           = "pusher:member_added"
+	eventPublicMemberRemoved         = "pusher:member_removed"
 )
+
+// publicEventNames maps internal events to the public names applications see.
+var publicEventNames = map[string]string{
+	eventSubscriptionSucceeded: eventPublicSubscriptionSucceeded,
+	eventMemberAdded:           eventPublicMemberAdded,
+	eventMemberRemoved:         eventPublicMemberRemoved,
+}
 
 // clientEventPrefix is the reserved prefix for client-originated events.
 const clientEventPrefix = "client-"

@@ -106,11 +106,11 @@ func (m *Members[T]) add(mem Member[T]) {
 	m.byID[mem.UserID] = mem
 }
 
-func (m *Members[T]) remove(userID string) {
+func (m *Members[T]) remove(userID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.byID[userID]; !exists {
-		return
+		return false
 	}
 	delete(m.byID, userID)
 	for i, id := range m.order {
@@ -119,6 +119,7 @@ func (m *Members[T]) remove(userID string) {
 			break
 		}
 	}
+	return true
 }
 
 type presenceSubscriptionData struct {

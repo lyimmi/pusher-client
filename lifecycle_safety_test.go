@@ -127,7 +127,7 @@ func TestUnbindIsStableAndIdempotent(t *testing.T) {
 	unbindFirst()
 	unbindSecond()
 	unbindSecond()
-	ch.dispatch(Event{Event: "update"})
+	ch.dispatch(Event{Event: "update"}, true)
 
 	select {
 	case got := <-called:

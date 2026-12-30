@@ -220,7 +220,7 @@ if err != nil {
 	log.Fatal(err)
 }
 
-pc.Bind("pusher_internal:subscription_succeeded", func(pusher.Event) {
+pc.Bind("pusher:subscription_succeeded", func(pusher.Event) {
 	members := pc.Members()
 	fmt.Println("online:", members.Count())
 	if me, ok := members.Me(); ok {
@@ -240,6 +240,10 @@ pc.BindMemberRemoved(func(m pusher.Member[UserInfo]) {
 ```
 
 `Members[UserInfo]` is thread-safe (`Count`, `Get`, `Me`, `Each`, `Slice`).
+
+Channel and client handlers also receive `pusher:subscription_succeeded`,
+`pusher:member_added` and `pusher:member_removed`, after the member set is
+updated; `"*"` handlers see these names rather than the `pusher_internal:` ones.
 `ChannelAs[T]` retrieves an existing channel with its expected member type:
 
 ```go
